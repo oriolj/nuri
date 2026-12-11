@@ -8,9 +8,9 @@ which records the scripts that stand in for them today.
 
 | Feature | Status | Upstream |
 |---|---|---|
-| Tiling layout per workspace | wanted (Oriol, 2026-12-05) | none (searched 2026-12-05) |
+| Tiling layout per workspace | wanted (Oriol, 2026-12-05) | none, re-searched 2026-12-11: discussion [#4595](https://github.com/niri-wm/niri/discussions/4595) asks for other layouts, the answer is no plans; IPC tools such as miri do master-stack from outside |
 | Fullscreen/maximize returns a window to its column | **on `master`** since 2026-12-11 (commit `nuri(fullscreen-restore)`); reviewed (`/oj-review`), 18 unit tests and 200k randomized layout cases pass; works in the test VM (Oriol, after the review fixes too); real hardware not tried yet | issue [#426](https://github.com/niri-wm/niri/issues/426) open; PR [#4384](https://github.com/niri-wm/niri/pull/4384) open, unreviewed (2026-12-11) |
-| Hidden scratchpad workspace | wanted (Oriol, 2026-12-11) | PR [#2807](https://github.com/niri-wm/niri/pull/2807) closed unmerged 2025-11-16; discussions [#329](https://github.com/niri-wm/niri/discussions/329), [#2574](https://github.com/niri-wm/niri/discussions/2574) |
+| Hidden scratchpad workspace | wanted (Oriol, 2026-12-11) | the maintainer's own issue [#845](https://github.com/niri-wm/niri/issues/845) "Scratch workspaces" (open, area:layout); PR [#2997](https://github.com/niri-wm/niri/pull/2997) "Hidden workspaces" open, +1418 lines in 20 files, no maintainer review (2026-12-11); PR [#2807](https://github.com/niri-wm/niri/pull/2807) closed unmerged 2025-11-16 (AI-written); discussions [#329](https://github.com/niri-wm/niri/discussions/329), [#2574](https://github.com/niri-wm/niri/discussions/2574) |
 
 ## Tiling layout per workspace
 
