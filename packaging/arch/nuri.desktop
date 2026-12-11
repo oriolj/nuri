@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=nuri
+Comment=Oriol's fork of the niri scrollable-tiling Wayland compositor
+Exec=nuri-session
+Type=Application
+DesktopNames=niri

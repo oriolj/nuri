@@ -11,6 +11,9 @@ the IPC socket and the systemd unit all stay `niri`**, so noctalia, `niri msg`, 
 without changes, and the diff against upstream stays small. Do not rename anything to nuri inside
 the code.
 
+**What we have learned about niri's internals is in [NIRI_NOTES.md](NIRI_NOTES.md)**: read it before
+changing the layout code, and add to it whenever a feature teaches something (Oriol, 2026-12-11).
+
 Upstream docs, read before working in an area: the
 [wiki](https://niri-wm.github.io/niri/) (source in [docs/wiki/](docs/wiki/)), especially
 [Developing niri](docs/wiki/Development:-Developing-niri.md),
@@ -91,6 +94,13 @@ hottest files. So:
 - **Put fork-only code in new files or modules** where possible, and keep the edits to upstream
   files to small hooks (a match arm, a call, a config field).
 - **Gate behaviour changes behind a config option**, off by default, so the defaults match upstream.
+  Exception: a fix for behaviour the maintainer has called a bug or "the real fix" in an issue goes
+  in ungated, since a config field adds conflict surface for no choice anyone wants. Name the issue
+  in the feature's ROADMAP section.
+- **Fork code layout**: a feature lives in its own child module, for example
+  `src/layout/scrolling/<feature>.rs` (child modules can reach private fields), with
+  `// nuri(<feature>): …` hooks in the upstream file and tests in `src/layout/tests/nuri_<feature>.rs`.
+  See [NIRI_NOTES.md](NIRI_NOTES.md) § Where to put fork code.
 - **No new crate dependencies** unless unavoidable: every one conflicts in `Cargo.lock` on most syncs.
 - **Do not reformat, rename or reorder upstream code**, and do not fix unrelated warnings or style.
 
@@ -149,7 +159,9 @@ all passing. `niri validate` accepts Oriol's `~/.config/niri/config.kdl`.
 Use the [Makefile](Makefile): `make build`, `make test`, `make test-slow`, `make validate`,
 `make nested` (= `make start`). **`make nested` runs a copy of the config without its
 `spawn-at-startup` lines**, because a nested nuri runs them too: with the real config it would start
-a second noctalia, polkit agent, vorta, solaar and `oj-als-theme`. The raw commands:
+a second noctalia, polkit agent, vorta, solaar and `oj-als-theme`. Included files are copied and
+stripped too ([scripts/nested-config.sh](scripts/nested-config.sh), one level of `include`, deeper
+is refused), so the nuri config that includes the niri one works. The raw commands:
 
 ```sh
 cargo build --release                 # → target/release/niri
@@ -175,7 +187,7 @@ env RUN_SLOW_TESTS=1 PROPTEST_CASES=200000 PROPTEST_MAX_GLOBAL_REJECTS=200000 ca
 - Test in the order of "Testing order" below. Verify by hand with keyboard, mouse and touchpad, and look for animation jank. Upstream
   expects that level of polish, and so do we.
 
-### Installing: alongside niri, as its own session (planned, not built yet)
+### Installing: alongside niri, as its own session (package built 2026-12-11, running in the test VM)
 
 Decided 2026-12-11: nuri installs **next to** the Arch `niri` package instead of replacing it, so
 the login screen is the rollback. greetd runs tuigreet with
@@ -184,7 +196,11 @@ its session menu by itself. This needs packaging only, no code changes: niri rea
 sets `XDG_CURRENT_DESKTOP=niri` itself (portals and noctalia keep working) and re-executes itself
 through `current_exe`.
 
-A pacman package `nuri`, built from `master` by a PKGBUILD in this repo (to write), installs:
+A pacman package `nuri`, built from this checkout by [packaging/arch/PKGBUILD](packaging/arch/PKGBUILD)
+with **`make package`** (output in `~/not-important/oriolj/nuri/pkg/`, version from `git describe`,
+for example `26.04.r370.g9d99e94b`). It `depends=(niri)`, which brings every runtime library, the
+portals config and the plain niri session as the fallback. Install it with `sudo pacman -U <file>`.
+It installs:
 
 | File | Made from | Change |
 |---|---|---|
@@ -193,8 +209,35 @@ A pacman package `nuri`, built from `master` by a PKGBUILD in this repo (to writ
 | `/usr/lib/systemd/user/nuri.service` | [resources/niri.service](resources/niri.service) | `ExecStart=/usr/bin/nuri --session` (with `NIRI_CONFIG` exported only if `~/.config/nuri/config.kdl` exists, see Config), `Conflicts=niri.service` |
 | `/usr/share/wayland-sessions/nuri.desktop` | [resources/niri.desktop](resources/niri.desktop) | `Name=nuri`, `Exec=nuri-session`, `DesktopNames=niri` |
 
-It never touches `/usr/bin/niri` or anything else the `niri` package owns. `niri msg` keeps
-working against a nuri session, because the IPC is unchanged.
+The unit and desktop file are static copies in `packaging/arch/`: diff them against
+`resources/niri.service` and `niri.desktop` at every upstream sync. `nuri-session` uses the niri
+package's own `niri-shutdown.target` (generic, nothing niri-specific in it).
+`nuri-session` is generated from `resources/niri-session` by `sed` at package time.
+
+Packaging traps (2026-12-11):
+- **makepkg's `lto` option breaks the link** (`ld.lld: undefined symbol: spa_*_libspa_rs`): it
+  compiles the `libspa` C shim to LTO bitcode. The PKGBUILD sets `options=(!debug !lto)`, as Arch's
+  own niri package does.
+- makepkg's CFLAGS/RUSTFLAGS differ from a plain `cargo build`, so the PKGBUILD builds into its own
+  `CARGO_TARGET_DIR` under makepkg's BUILDDIR; sharing `target/` would recompile everything on each
+  switch.
+- makepkg rewrites `pkgver=` inside the PKGBUILD it runs, so `make package` runs it on a copy in
+  `~/not-important/oriolj/nuri/pkgbuild/` with the checkout passed as `NURI_REPO`; a plain
+  `makepkg` in `packaging/arch/` refuses to start.
+
+It never touches `/usr/bin/niri` or anything else the `niri` package owns. Use `nuri msg` against
+a nuri session: the IPC is upstream's, but nuri follows `upstream/main`, which has added events and
+actions since 26.04, so the Arch `niri msg` can fail to parse some answers (an `event-stream`
+carrying a newer event). noctalia parses the JSON loosely and is not affected.
+
+**One compositor per user at a time.** `nuri.service` has `Conflicts=niri.service`, and systemd
+applies it both ways. `nuri-session` refuses to start while `nuri.service` or `niri.service` is
+active, but niri's own `niri-session` checks only `niri.service`: starting plain niri from a second
+tty while nuri runs stops nuri, and nuri's launcher then starts `niri-shutdown.target`, which can
+take the new session down too. This cannot be fixed without editing files the `niri` package owns,
+so log out of one before starting the other. `nuri-session` supports only the systemd path
+(greetd, `--session`): its non-systemd fallback branches (direct `exec` without the config choice in
+`nuri.service`, and dinit, which still starts plain niri) are untested and unsupported.
 
 **Config** (decided 2026-12-11):
 
@@ -220,10 +263,22 @@ working against a nuri session, because the IPC is unchanged.
 ### Testing order
 
 1. **Nested** (`make nested`): daily development. Mod is Alt.
-2. **An Arch VM in virt-manager** on Oriol's X1 (planned, 2026-12-11): the package, the tuigreet
-   session entry, noctalia and portals against nuri, falling back to niri. Video Virtio with 3D
-   acceleration, Spice with OpenGL, UEFI. Snapshot before each install. It is too slow to judge
-   animation smoothness.
+2. **The test VM** (since 2026-12-11): libvirt domain `archlinux-nuri` on Oriol's X1
+   (`x1gen9`, tailnet name `x1gen9-1`), an Omarchy guest (`oriol-vm`) at `192.168.122.10` on the
+   X1's NAT network. Reach it with `ssh -J x1gen9-1 oriol@192.168.122.10` (or `root@`): this
+   machine's key is authorized for both, `oriol` has passwordless sudo
+   (`/etc/sudoers.d/90-oriol-nopasswd`), and its `ufw` allows ssh. greetd autologins into
+   `nuri-session`; tuigreet offers nuri, niri and Hyprland after a logout (Omarchy's greetd config is
+   kept as `/etc/greetd/config.toml.omarchy`; `omarchy-system-login oriol --autologin` restores it).
+   Its niri config is niri's default with `noctalia`, `foot` and noctalia's launcher and lock in place
+   of waybar, alacritty, fuzzel and swaylock; noctalia runs on its defaults (Oriol: no tailoring in
+   the VM). To update it: `make package`, then
+   `scp -J x1gen9-1 <pkg> root@192.168.122.10:/tmp/ && ssh -J x1gen9-1 root@192.168.122.10 pacman -U --noconfirm /tmp/<pkg>`,
+   and log out and in (or reboot). Drive it over IPC from ssh:
+   `XDG_RUNTIME_DIR=/run/user/1000 NIRI_SOCKET=$(ls -t /run/user/1000/niri.wayland-1.*.sock | head -1) nuri msg …`.
+   **It needs virgl 3D**: niri skips software EGL renderers, so without 3D the session starts with
+   no output and a black screen (NIRI_NOTES.md § Rendering). It is too slow to judge animation
+   smoothness.
 3. **A real laptop**: touchpad gestures, monitor hotplug, HiDPI and fractional scaling, suspend and
    the lid, smoothness. Only then the daily laptops, with the same tested package (to promote it,
    tag the tested commit `stable`).

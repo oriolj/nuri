@@ -1,0 +1,21 @@
+# Mirrors resources/niri.service (check it at every upstream sync), plus Conflicts= and the
+# config choice below.
+[Unit]
+Description=nuri, Oriol's fork of the niri scrollable-tiling Wayland compositor
+BindsTo=graphical-session.target
+Before=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target
+Conflicts=niri.service
+
+Wants=xdg-desktop-autostart.target
+Before=xdg-desktop-autostart.target
+
+[Service]
+Slice=session.slice
+Type=notify
+# $XDG_CONFIG_HOME/nuri/config.kdl (default ~/.config) when it exists (it includes the niri config
+# and adds nuri-only options), otherwise niri's own path. An NIRI_CONFIG already in the environment
+# wins. NIRI_CONFIG is never set to a missing file: niri does not create an explicit config path and
+# would start with defaults. `exec` keeps the PID, so nuri itself sends the sd_notify readiness.
+ExecStart=/bin/sh -c 'c="$${XDG_CONFIG_HOME:-$$HOME/.config}/nuri/config.kdl"; if [ -z "$${NIRI_CONFIG:-}" ] && [ -f "$$c" ]; then export NIRI_CONFIG="$$c"; fi; exec /usr/bin/nuri --session'

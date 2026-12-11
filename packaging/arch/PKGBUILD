@@ -1,0 +1,63 @@
+# nuri: Oriol's personal fork of niri, packaged to install ALONGSIDE the Arch `niri` package as
+# its own session. Built from this checkout (not from a source tarball): see CLAUDE.md
+# § Installing. Build with `make package` at the repo root.
+pkgname=nuri
+pkgver=26.04.r370.g9d99e94b
+pkgrel=1
+pkgdesc="Oriol's personal fork of the niri scrollable-tiling Wayland compositor, as a second session"
+arch=(x86_64)
+url="https://github.com/niri-wm/niri"
+license=(GPL-3.0-or-later)
+# The niri package brings every runtime library, the portals config (nuri keeps
+# XDG_CURRENT_DESKTOP=niri) and the plain niri session as the fallback at the login screen.
+depends=(niri)
+makedepends=(cargo clang git)
+# !lto: makepkg's LTO turns the libspa C shim into bitcode that the Rust link step cannot use
+# (undefined spa_*_libspa_rs symbols); Arch's niri package disables it too.
+options=(!debug !lto)
+
+# The checkout to build. `make package` sets it: makepkg runs on a copy of this PKGBUILD (it
+# rewrites pkgver= in place), so $startdir is not the repo.
+_repo="${NURI_REPO:?run make package from the nuri checkout}"
+
+pkgver() {
+  cd "$_repo"
+  git describe --long --tags --match 'v[0-9]*' --abbrev=8 --dirty | sed 's/^v//; s/\([^-]*-g\)/r\1/; s/-/./g'
+}
+
+# makepkg's CFLAGS/RUSTFLAGS differ from a plain `make build`, so the package gets its own
+# target dir (inside BUILDDIR, outside /home's snapshots) instead of invalidating ../../target.
+build() {
+  cd "$_repo"
+  CARGO_TARGET_DIR="$srcdir/target" cargo build --release --locked
+}
+
+package() {
+  cd "$_repo"
+  install -Dm755 "$srcdir/target/release/niri" "$pkgdir/usr/bin/nuri"
+
+  # niri-session, pointed at nuri's unit.
+  # niri-shutdown.target is generic and comes with the niri package: reused as it is.
+  # The already-running guard checks both units: nuri.service has Conflicts=niri.service, so
+  # starting it would stop a live niri session (whose script then starts niri-shutdown.target and
+  # takes the new session down too). `systemctl is-active` succeeds if any listed unit is active.
+  sed -e 's/niri\.service/nuri.service/g' \
+      -e 's/is-active nuri\.service;/is-active nuri.service niri.service;/' \
+      -e 's/exec niri --session/exec nuri --session/' \
+      -e 's/A niri session is already running/A niri or nuri session is already running/' \
+      resources/niri-session > "$srcdir/nuri-session"
+  # The sed lines match upstream's wording: if upstream rewords niri-session, fail here instead of
+  # shipping a launcher that still starts plain niri.
+  local s="$srcdir/nuri-session"
+  if ! grep -q 'exec nuri --session' "$s" ||
+     ! grep -q 'systemctl --user --wait start nuri\.service' "$s" ||
+     ! grep -q 'is-active nuri\.service niri\.service;' "$s" ||
+     grep -qE 'exec niri --session|start niri\.service' "$s"; then
+    echo "nuri-session: the sed substitutions no longer match resources/niri-session; update package()" >&2
+    return 1
+  fi
+  install -Dm755 "$srcdir/nuri-session" "$pkgdir/usr/bin/nuri-session"
+
+  install -Dm644 packaging/arch/nuri.service "$pkgdir/usr/lib/systemd/user/nuri.service"
+  install -Dm644 packaging/arch/nuri.desktop "$pkgdir/usr/share/wayland-sessions/nuri.desktop"
+}

@@ -8,9 +8,10 @@ SCRATCH      := $(HOME)/not-important/oriolj/nuri
 BIN          := target/release/niri
 NIRI_CONFIG_FILE := $(HOME)/.config/niri/config.kdl
 NURI_CONFIG_FILE := $(HOME)/.config/nuri/config.kdl
-NESTED_CONFIG    := $(SCRATCH)/nested-config.kdl
+NESTED_DIR       := $(SCRATCH)/nested-config
+PKGDEST          := $(SCRATCH)/pkg
 
-.PHONY: help start build test test-slow validate nested target-link tmux tmux-d tmux-n tmux-new-session
+.PHONY: help start build test test-slow validate nested package target-link tmux tmux-d tmux-n tmux-new-session
 
 help:
 	@echo -e "\033[1mnuri targets\033[0m"
@@ -19,6 +20,7 @@ help:
 	@echo -e "  \033[36mtest-slow\033[0m   + randomized layout tests (RUN_SLOW_TESTS=1, release)"
 	@echo -e "  \033[36mvalidate\033[0m    the built binary parses the niri config (and the nuri config if it exists)"
 	@echo -e "  \033[36mnested\033[0m      run nuri in a window, with your config minus its spawn-at-startup lines"
+	@echo -e "  \033[36mpackage\033[0m     pacman package nuri (alongside niri) -> $(PKGDEST)"
 	@echo -e "  \033[36mstart\033[0m       = nested"
 	@echo -e "  \033[36mtmux\033[0m / \033[36mtmux-d\033[0m / \033[36mtmux-n\033[0m   the project's tmux session (attach / detach others / grouped)"
 
@@ -51,13 +53,19 @@ validate: build
 # A nested nuri started with the real config would also run its spawn-at-startup lines: a second
 # noctalia, polkit agent, vorta, solaar... So run a copy without them. Mod is Alt in a window.
 nested: build
-	@mkdir -p $(SCRATCH)
-	@src=$$( [ -f $(NURI_CONFIG_FILE) ] && echo $(NURI_CONFIG_FILE) || echo $(NIRI_CONFIG_FILE) ); \
-	if grep -q '^include' $$src; then \
-		echo -e "\033[33m$$src has include lines: the included files' spawn lines are not stripped\033[0m"; fi; \
-	grep -v -E '^[[:space:]]*spawn(-sh)?-at-startup' $$src > $(NESTED_CONFIG); \
-	echo -e "\033[36mnested nuri with $$src minus startup spawns -> $(NESTED_CONFIG)\033[0m"
-	$(BIN) -c $(NESTED_CONFIG)
+	@src=$$( [ -f "$(NURI_CONFIG_FILE)" ] && echo "$(NURI_CONFIG_FILE)" || echo "$(NIRI_CONFIG_FILE)" ); \
+	cfg=$$(scripts/nested-config.sh "$$src" "$(NESTED_DIR)") || exit 1; \
+	echo -e "\033[36mnested nuri with $$src minus startup spawns (includes too) -> $$cfg\033[0m"; \
+	$(BIN) -c "$$cfg"
+
+# Arch package that installs nuri NEXT TO niri as its own session (CLAUDE.md § Installing).
+# Build files and the package stay outside the snapshotted /home.
+package:
+	@mkdir -p "$(PKGDEST)" "$(SCRATCH)/makepkg" "$(SCRATCH)/pkgbuild"
+	@# makepkg rewrites pkgver= in the PKGBUILD: run it on a copy so the checkout stays clean.
+	cp packaging/arch/PKGBUILD "$(SCRATCH)/pkgbuild/PKGBUILD"
+	cd "$(SCRATCH)/pkgbuild" && NURI_REPO="$(CURDIR)" PKGDEST="$(PKGDEST)" BUILDDIR="$(SCRATCH)/makepkg" makepkg -f
+	@ls -t "$(PKGDEST)"/nuri-*.pkg.tar* | head -1
 
 tmux:
 	tmux new-session -A -s $(SESSION)
