@@ -137,11 +137,19 @@ symlink is missing, recreate it before building
 Upstream's `.gitignore` already ignores `/target`.
 
 The toolchain is Arch's system `rust` (no rustup). Upstream's build dependencies
-([Getting Started](docs/wiki/Getting-Started.md) § building) are already installed with the `niri`
-package (Arch packages ship their headers), **except `clang`**: bindgen needs libclang to generate the
-PipeWire bindings (`libspa-sys`). The first build, on 2026-12-11, failed on exactly that. Install it
-with `sudo pacman -S clang`. **Until a build succeeds, the commands below come from upstream's docs
-and have not been verified here.**
+([Getting Started](docs/wiki/Getting-Started.md) § building) come with the `niri` package (Arch
+packages ship their headers), plus **`clang`**, which bindgen needs for the PipeWire bindings
+(`libspa-sys`); installed on minisforum 2026-12-11.
+
+**Verified 2026-12-11 on minisforum** (Ryzen, `master` at upstream `c872f635` + nuri files): a cold
+`cargo build --release` takes about 2 minutes with no warnings (the binary is about 170 MB, because
+the release profile keeps line tables). `cargo test --all` takes about 1.5 minutes, 333 tests,
+all passing. `niri validate` accepts Oriol's `~/.config/niri/config.kdl`.
+
+Use the [Makefile](Makefile): `make build`, `make test`, `make test-slow`, `make validate`,
+`make nested` (= `make start`). **`make nested` runs a copy of the config without its
+`spawn-at-startup` lines**, because a nested nuri runs them too: with the real config it would start
+a second noctalia, polkit agent, vorta, solaar and `oj-als-theme`. The raw commands:
 
 ```sh
 cargo build --release                 # → target/release/niri
@@ -149,7 +157,7 @@ cargo test --all                      # unit + config + client-server tests
 env RUN_SLOW_TESTS=1 cargo test --all # + randomized layout tests (slow)
 # Before a big change lands, upstream runs the randomized tests longer:
 env RUN_SLOW_TESTS=1 PROPTEST_CASES=200000 PROPTEST_MAX_GLOBAL_REJECTS=200000 cargo test --release --all
-cargo run --release -- -c ~/.config/niri/config.kdl   # nested niri in a window inside the current session
+./target/release/niri -c <config>     # nested in a window: use make nested (see above)
 ```
 
 - **New layout actions** go into the `Op` enum at the bottom of
@@ -195,7 +203,7 @@ for the installed niri 26.04: options newer than 26.04 go in the nuri file too.
 
 ### Testing order
 
-1. **Nested** (`cargo run --release -- -c ~/.config/nuri/config.kdl`): daily development. Mod is Alt.
+1. **Nested** (`make nested`): daily development. Mod is Alt.
 2. **An Arch VM in virt-manager** on Oriol's X1 (planned, 2026-12-11): the package, the tuigreet
    session entry, noctalia and portals against nuri, falling back to niri. Video Virtio with 3D
    acceleration, Spice with OpenGL, UEFI. Snapshot before each install. It is too slow to judge
