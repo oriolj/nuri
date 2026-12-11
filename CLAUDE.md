@@ -34,6 +34,14 @@ issue descriptions, comments and reviews must be human-written. Therefore:
   design notes.
 - The consequence is that every nuri change is a **patch carried forever** and rebased onto
   upstream. Write changes with that cost in mind (next section).
+- **nuri itself is public and accepts LLM-written contributions** (Oriol, 2026-12-11): it is
+  [github.com/oriolj/nuri](https://github.com/oriolj/nuri), presented as an LLM-extended niri in
+  [.github/README.md](.github/README.md) (GitHub shows it instead of upstream's root README, which
+  stays untouched). It is a standalone repository, **not a GitHub fork**, so `gh pr create` can
+  never default to niri-wm/niri as its base. The fork's own `.github` files: the README, the pull
+  request template and `ISSUE_TEMPLATE/config.yml` replace upstream's (which forbid LLM code and
+  point to niri's discussions), and `dependabot.yml` is deleted (its pull requests would fight the
+  rebases). Everything in the repo is public: no credentials, and machine details stay generic.
 
 ## Git layout and workflow
 
@@ -51,8 +59,9 @@ them can ever become an upstream pull request anyway.
   features need, then one commit per feature. A feature that depends on another sits above it.
 - Commit subjects start with `nuri:` (fork files) or `nuri(<feature>):` (a feature, for example
   `nuri(scratchpad): …`), so `git log --oneline upstream/main..master` is the whole fork at a glance.
-- There is **no `origin` remote yet**. Creating a GitHub repo (`oriolj/nuri`) and choosing public
-  or private is Oriol's decision. A public fork must stay GPL-3.0 with sources available.
+- Remote `origin` = `git@github.com:oriolj/nuri.git`, public since 2026-12-11 (GPL-3.0, sources
+  available). Push `master` after each verified change and after each sync (a rebase, so
+  `git push --force-with-lease origin master`); `feature/` branches may be pushed for backup.
 
 ### Branches (the only ones allowed, by the 2026-12-11 decision)
 
@@ -288,8 +297,6 @@ so log out of one before starting the other. `nuri-session` supports only the sy
 - **Which base**: `upstream/main` synced every 2–4 weeks (recommended by Claude and Antigravity on
   2026-12-11: v26.04 is already 360 commits behind) or release tags. Until Oriol decides, `master`
   follows `upstream/main`.
-- **GitHub remote**: whether to create `oriolj/nuri`, and whether it is public or private. Needed
-  before nuri reaches more than one machine, and as an off-machine copy of the patch stack.
 - **The test VM**: whether it joins the hq ansible inventory, so `site.yml` sets it up like a real
   niri laptop.
 - **Nightly toolchain** for `rustfmt`: switch to `rustup` (it conflicts with Arch's `rust` package)

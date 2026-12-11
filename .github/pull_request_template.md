@@ -1,16 +1,11 @@
 ## Description
 
-<!-- Please read the pull request guidelines in https://github.com/niri-wm/niri/blob/main/CONTRIBUTING.md and make sure your pull request follows them. -->
-
-<!-- Write a summary of the change, linking relevant issues and discussions. -->
-<!-- Mention how to test the change, and how you already tested it. -->
-<!-- When adding new config syntax, please provide an example. -->
-<!-- Write about any unobvious architecture and design decisions that you took, explain the alternatives you considered. -->
+<!-- nuri accepts LLM-written pull requests. Say what the change does, how you tested it, and which
+     agent or model wrote it. Never send nuri code to niri upstream: niri does not accept LLM-written
+     contributions. -->
 
 ## Checklist
 
-<!-- You can put an x inside the following checkboxes to check them. -->
-* [ ] I ran tests and `cargo +nightly fmt`.
-
-<!-- We do not allow LLM-written pull request code and descriptions. -->
-* [ ] I did not use an LLM to write this pull request code or description.
+* [ ] `cargo build --release` has no warnings and `cargo test --all` passes.
+* [ ] Changes to upstream files are small hooks; new code lives in its own `nuri` module (see CLAUDE.md).
+* [ ] I tested it by hand (nested with `make nested`, a VM or real hardware) and said how above.

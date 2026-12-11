@@ -1,11 +1,5 @@
-blank_issues_enabled: false
+blank_issues_enabled: true
 contact_links:
-  - name: Feature request
-    url: https://github.com/niri-wm/niri/discussions/new?category=ideas
-    about: Ideas for new features and functionality (start a Discussion)
-  - name: Ask a question
-    url: https://github.com/niri-wm/niri/discussions/new?category=q-a
-    about: Question about niri (start a Discussion)
-  - name: Matrix room
-    url: https://matrix.to/#/#niri:matrix.org
-    about: Chat about niri with other users
+  - name: A bug that also happens in upstream niri
+    url: https://github.com/niri-wm/niri/issues
+    about: Reproduce it with upstream niri first, then report it there (without nuri code)

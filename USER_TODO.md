@@ -7,9 +7,6 @@ is done; `git log` keeps the history.
   installed package)? See [CLAUDE.md](CLAUDE.md) § Open decisions. *Why you:* it decides how often
   and how painfully we rebase. *Blocked until done:* nothing yet. `master` follows `upstream/main`
   meanwhile.
-- [ ] **GitHub remote**: create `oriolj/nuri` (public or private) or keep the fork local only.
-  *Why you:* publishing is your call. *Blocked until done:* a backup of the patch stack off this
-  machine (the `/home` snapshots cover it locally).
 - [ ] **Bring the X13 (`x13gen3`, LAN `192.168.7.121`) up to date for real-hardware tests**
   (paused 2026-12-11: the first update attempt went wrong; testing continues in the VM only). It was
   3 months behind (1,238 updates, noctalia v4, June dotfiles, Tailscale logged out). In order:
