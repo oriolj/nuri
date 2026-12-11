@@ -14,5 +14,3 @@ is done; `git log` keeps the history.
 - [ ] **GitHub remote**: create `oriolj/nuri` (public or private) or keep the fork local only.
   *Why you:* publishing is your call. *Blocked until done:* a backup of the patch stack off this
   machine (the `/home` snapshots cover it locally).
-- [ ] **List the changes you want in nuri.** *Why you:* only you know what bothers you in niri.
-  *Blocked until done:* all the actual work, and the `ROADMAP.md` that will track it.

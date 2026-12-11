@@ -160,5 +160,5 @@ Keep a TTY login as the escape hatch when testing a session build.
 - **GitHub remote**: whether to create `oriolj/nuri`, and whether it is public or private.
 - **Nightly toolchain** for `rustfmt`: switch to `rustup` (it conflicts with Arch's `rust` package)
   or keep formatting by hand.
-- **The feature list itself**: what nuri should change. Record each wanted change, with its purpose
-  and status, in a `ROADMAP.md` at the root once there is a first one.
+- **The feature list** lives in [ROADMAP.md](ROADMAP.md): each wanted change, with its purpose,
+  status and what upstream has. Update it whenever a feature starts, lands, breaks or is dropped.
