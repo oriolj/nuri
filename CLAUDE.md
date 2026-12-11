@@ -190,16 +190,32 @@ A pacman package `nuri`, built from `master` by a PKGBUILD in this repo (to writ
 |---|---|---|
 | `/usr/bin/nuri` | `target/release/niri` | renamed on install only |
 | `/usr/bin/nuri-session` | [resources/niri-session](resources/niri-session) | `niri.service` → `nuri.service`, `niri --session` → `nuri --session` |
-| `/usr/lib/systemd/user/nuri.service` | [resources/niri.service](resources/niri.service) | `ExecStart=/usr/bin/nuri --session`, `Environment=NIRI_CONFIG=%h/.config/nuri/config.kdl`, `Conflicts=niri.service` |
+| `/usr/lib/systemd/user/nuri.service` | [resources/niri.service](resources/niri.service) | `ExecStart=/usr/bin/nuri --session` (with `NIRI_CONFIG` exported only if `~/.config/nuri/config.kdl` exists, see Config), `Conflicts=niri.service` |
 | `/usr/share/wayland-sessions/nuri.desktop` | [resources/niri.desktop](resources/niri.desktop) | `Name=nuri`, `Exec=nuri-session`, `DesktopNames=niri` |
 
 It never touches `/usr/bin/niri` or anything else the `niri` package owns. `niri msg` keeps
 working against a nuri session, because the IPC is unchanged.
 
-**Config**: `~/.config/nuri/config.kdl` starts with `include "~/.config/niri/config.kdl"` and then
-adds nuri-only options. Plain niri never reads that file, so a nuri option can never break the niri
-session (niri rejects unknown config nodes). The shared `~/.config/niri/config.kdl` must stay valid
-for the installed niri 26.04: options newer than 26.04 go in the nuri file too.
+**Config** (decided 2026-12-11):
+
+- `~/.config/nuri/config.kdl` starts with `include "~/.config/niri/config.kdl"` and then adds the
+  nuri-only options. Includes merge sections and are positional, so a `layout { … }` after the include
+  adds to or overrides the shared one. Included files are watched, so editing the niri config
+  live-reloads nuri too.
+- **If `~/.config/nuri/config.kdl` does not exist, nuri reads `~/.config/niri/config.kdl`**:
+  `nuri-session` (or the unit) exports `NIRI_CONFIG` only when the nuri file exists. Do not set
+  `NIRI_CONFIG` unconditionally: niri never creates an explicit config path, and a missing one means
+  defaults.
+- **Why the split matters**: niri rejects unknown config nodes, and an invalid config **at login**
+  makes niri start with its built-in default config (`src/main.rs`, `Config::load_default()` plus an
+  error notification): no binds, no window rules, no noctalia. An invalid config on live reload only
+  keeps the previous one, so the damage shows at the next login.
+- **What goes where**: the shared `~/.config/niri/config.kdl` holds only options the installed niri
+  package (26.04) understands. nuri-only options, and upstream options newer than the installed niri
+  (nuri follows `upstream/main`), go in the nuri file. `make validate` checks both against the nuri
+  binary; it should also check the shared file against `/usr/bin/niri` (to add).
+- **Dotfiles**: the niri config is deployed from hq `homelab/dotfiles/dotfiles/niri/`. The nuri config
+  goes in `homelab/dotfiles/dotfiles/nuri/` when it is created, so it reaches every laptop.
 
 ### Testing order
 
