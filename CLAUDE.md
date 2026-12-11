@@ -32,34 +32,67 @@ issue descriptions, comments and reviews must be human-written. Therefore:
 - The consequence is that every nuri change is a **patch carried forever** and rebased onto
   upstream. Write changes with that cost in mind (next section).
 
-## Git layout
+## Git layout and workflow
+
+Decided by Oriol on 2026-12-11: **one straight line of commits** (a patch stack), not a permanent
+branch per feature merged into an integration branch. Every nuri feature would touch the same few
+places (`Action` in `niri-config/src/binds.rs` and `niri-ipc`, `dispatch_action`, `Config`, the
+layout `Op` enum), so separate branches would collide with each other on every sync, and none of
+them can ever become an upstream pull request anyway.
 
 - Remote `upstream` = `https://github.com/niri-wm/niri.git`. Upstream's default branch is `main`.
-- Our one branch is **`master`**, which tracks `upstream/main`: upstream history plus nuri's
-  commits on top. `upstream/main` is the pristine pointer; there is no local `main`.
+- **`master`** = `upstream/main` + nuri's commits. It is what we build, package and install.
+  `upstream/main` is the pristine pointer; there is no local `main`.
+- Order of the stack, bottom to top: fork-only files (`nuri: …` commits touching only CLAUDE.md,
+  AGENTS.md, ROADMAP.md, USER_TODO.md, the Makefile and packaging), then shared plumbing several
+  features need, then one commit per feature. A feature that depends on another sits above it.
+- Commit subjects start with `nuri:` (fork files) or `nuri(<feature>):` (a feature, for example
+  `nuri(scratchpad): …`), so `git log --oneline upstream/main..master` is the whole fork at a glance.
 - There is **no `origin` remote yet**. Creating a GitHub repo (`oriolj/nuri`) and choosing public
   or private is Oriol's decision. A public fork must stay GPL-3.0 with sources available.
-- Never create other branches without Oriol's go-ahead (global rule).
+
+### Branches (the only ones allowed, by the 2026-12-11 decision)
+
+- **`feature/<name>`**, short-lived, while a feature is being built: branch from `master`, commit
+  freely (WIP commits and `fixup!` commits are fine), and when it works, squash it to one commit
+  (two or three for a big feature, all `nuri(<name>):`) and fast-forward `master` onto it. Then
+  delete the branch.
+- **`parked/<name>`**: a feature commit that broke during a sync and was dropped from `master` so
+  the sync could finish (below). Fix it on top of the new `master`, put it back, delete the branch.
+- **`prev-master`**: the safety ref moved to the old `master` before every sync.
+
+Any other branch needs Oriol's go-ahead (global rule).
+
+### Syncing with upstream
+
+Every 2–4 weeks, or when an upstream fix is wanted, not continuously:
+
+1. `git fetch upstream`, then read what upstream did since the last sync
+   (`git log --oneline master@{upstream}..upstream/main`, or `prev-master`'s base) against
+   [ROADMAP.md](ROADMAP.md). **If upstream now covers a feature, drop that feature's commit** in the
+   rebase and mark the row "dropped, upstream <PR/commit>". Do not rely on conflicts to tell you:
+   upstream can implement the same thing in another file, and our patch would then apply cleanly and
+   fight it.
+2. `git branch -f prev-master master`.
+3. `git rebase upstream/main` (interactive when dropping or reordering). `rerere` and `autosquash`
+   are on in this repo's git config.
+4. A feature that does not survive the rebase: take its old commit to `parked/<name>`
+   (`git branch parked/<name> <old-sha>`), drop it from the rebase so the rest lands, and record it
+   as "parked" in ROADMAP.md.
+5. Build, `cargo test --all`, `niri validate` against the configs, a nested run. Only then is the
+   sync done; `prev-master` is the way back until the next one.
 
 ### Keeping the patch stack small
 
-Upstream is very active: about 330 commits between June and December 2026, about two thirds of
-them by the maintainer. The ongoing cost of this fork is rebase conflicts, so:
+The ongoing cost of this fork is rebase conflicts: upstream made about 360 commits between v26.04
+(2026-04-25) and 2026-12-11, and `src/niri.rs` (81 of them) and `src/input/mod.rs` (76) are the
+hottest files. So:
 
-- **One self-contained commit per nuri feature**, with the prefix `nuri:` in the subject (for
-  example `nuri: add focus-column-or-spawn action`), so `git log --oneline upstream/main..master`
-  lists the patch stack at a glance.
 - **Put fork-only code in new files or modules** where possible, and keep the edits to upstream
   files to small hooks (a match arm, a call, a config field).
-- **Gate behaviour changes behind a config option**, off by default, so the defaults match upstream
-  and Oriol can turn a change off without rebuilding.
+- **Gate behaviour changes behind a config option**, off by default, so the defaults match upstream.
+- **No new crate dependencies** unless unavoidable: every one conflicts in `Cargo.lock` on most syncs.
 - **Do not reformat, rename or reorder upstream code**, and do not fix unrelated warnings or style.
-- Sync: `git fetch upstream && git rebase upstream/main` (or onto a release tag, see "Open
-  decisions"). Build and test after every rebase. Before resolving conflicts, read what upstream
-  changed in that area (`git log -p upstream/main -- <file>`): upstream may now cover the feature,
-  and then our patch should be dropped.
-- **Commit only CLAUDE.md, AGENTS.md and nuri patches.** Upstream has neither file, so they do not
-  conflict on rebase.
 
 ## Where things live
 
@@ -91,8 +124,9 @@ has layer rules for its namespaces. So:
 - **Never change or remove existing `niri-ipc` requests, events or fields.** Adding new ones is
   fine. noctalia is built against upstream's IPC, and an incompatible change breaks the bar,
   workspaces and the launcher.
-- New config options must not break parsing of the existing `~/.config/niri/config.kdl`. Check with
-  `./target/release/niri validate -c ~/.config/niri/config.kdl`.
+- nuri must keep parsing the shared `~/.config/niri/config.kdl`, and the nuri config that includes
+  it. Check both with `./target/release/niri validate -c <file>`. nuri-only options go only in
+  `~/.config/nuri/config.kdl` (see "Installing").
 
 ## Build, test, run
 
@@ -130,34 +164,55 @@ cargo run --release -- -c ~/.config/niri/config.kdl   # nested niri in a window 
   machine has no nightly toolchain. Do not run stable `cargo fmt --all`: it ignores those options and
   reformats upstream files, which adds rebase noise. Match the surrounding style by hand, or install a
   nightly toolchain first (an open item).
-- Test in this order: nested window (`cargo run`), then a different TTY, then as the main session
-  (below). Verify by hand with keyboard, mouse and touchpad, and look for animation jank. Upstream
+- Test in the order of "Testing order" below. Verify by hand with keyboard, mouse and touchpad, and look for animation jank. Upstream
   expects that level of polish, and so do we.
 
-### Running nuri as the real session (not set up yet)
+### Installing: alongside niri, as its own session (planned, not built yet)
 
-The installed session is Arch's `niri` package: `/usr/bin/niri`, started by
-`/usr/lib/systemd/user/niri.service` with `ExecStart=niri --session`, resolved through `PATH`. The
-proposed way to switch, which needs Oriol's go-ahead before anyone does it:
+Decided 2026-12-11: nuri installs **next to** the Arch `niri` package instead of replacing it, so
+the login screen is the rollback. greetd runs tuigreet with
+`--sessions /usr/share/wayland-sessions --remember-session`, so a second session entry appears in
+its session menu by itself. This needs packaging only, no code changes: niri reads `NIRI_CONFIG`,
+sets `XDG_CURRENT_DESKTOP=niri` itself (portals and noctalia keep working) and re-executes itself
+through `current_exe`.
 
-1. `install -Dm755 target/release/niri ~/.local/bin/niri`. `~/.local/bin` comes first in `PATH`, so
-   `niri msg` and scripts use the fork too.
-2. A user-unit drop-in `~/.config/systemd/user/niri.service.d/nuri.conf` with an empty `ExecStart=`
-   line, then `ExecStart=%h/.local/bin/niri --session`, so the session no longer depends on the
-   systemd manager's `PATH`.
-3. Log out and log back in. **Rollback**: delete `~/.local/bin/niri` and the drop-in, run
-   `systemctl --user daemon-reload`, then log out and back in. That returns to `/usr/bin/niri` from
-   pacman, which a nuri install never touches. Never overwrite `/usr/bin/niri` (upstream's wiki
-   suggests it, but pacman would fight it and the rollback gets harder).
+A pacman package `nuri`, built from `master` by a PKGBUILD in this repo (to write), installs:
 
-Keep a TTY login as the escape hatch when testing a session build.
+| File | Made from | Change |
+|---|---|---|
+| `/usr/bin/nuri` | `target/release/niri` | renamed on install only |
+| `/usr/bin/nuri-session` | [resources/niri-session](resources/niri-session) | `niri.service` → `nuri.service`, `niri --session` → `nuri --session` |
+| `/usr/lib/systemd/user/nuri.service` | [resources/niri.service](resources/niri.service) | `ExecStart=/usr/bin/nuri --session`, `Environment=NIRI_CONFIG=%h/.config/nuri/config.kdl`, `Conflicts=niri.service` |
+| `/usr/share/wayland-sessions/nuri.desktop` | [resources/niri.desktop](resources/niri.desktop) | `Name=nuri`, `Exec=nuri-session`, `DesktopNames=niri` |
+
+It never touches `/usr/bin/niri` or anything else the `niri` package owns. `niri msg` keeps
+working against a nuri session, because the IPC is unchanged.
+
+**Config**: `~/.config/nuri/config.kdl` starts with `include "~/.config/niri/config.kdl"` and then
+adds nuri-only options. Plain niri never reads that file, so a nuri option can never break the niri
+session (niri rejects unknown config nodes). The shared `~/.config/niri/config.kdl` must stay valid
+for the installed niri 26.04: options newer than 26.04 go in the nuri file too.
+
+### Testing order
+
+1. **Nested** (`cargo run --release -- -c ~/.config/nuri/config.kdl`): daily development. Mod is Alt.
+2. **An Arch VM in virt-manager** on Oriol's X1 (planned, 2026-12-11): the package, the tuigreet
+   session entry, noctalia and portals against nuri, falling back to niri. Video Virtio with 3D
+   acceleration, Spice with OpenGL, UEFI. Snapshot before each install. It is too slow to judge
+   animation smoothness.
+3. **A real laptop**: touchpad gestures, monitor hotplug, HiDPI and fractional scaling, suspend and
+   the lid, smoothness. Only then the daily laptops, with the same tested package (to promote it,
+   tag the tested commit `stable`).
 
 ## Open decisions
 
-- **Which base**: rebase onto `upstream/main` (newest code, more churn) or onto release tags such
-  as `v26.04` (matches the installed package, fewer and planned rebases). Until Oriol decides,
-  `master` follows `upstream/main`.
-- **GitHub remote**: whether to create `oriolj/nuri`, and whether it is public or private.
+- **Which base**: `upstream/main` synced every 2–4 weeks (recommended by Claude and Antigravity on
+  2026-12-11: v26.04 is already 360 commits behind) or release tags. Until Oriol decides, `master`
+  follows `upstream/main`.
+- **GitHub remote**: whether to create `oriolj/nuri`, and whether it is public or private. Needed
+  before nuri reaches more than one machine, and as an off-machine copy of the patch stack.
+- **The test VM**: whether it joins the hq ansible inventory, so `site.yml` sets it up like a real
+  niri laptop.
 - **Nightly toolchain** for `rustfmt`: switch to `rustup` (it conflicts with Arch's `rust` package)
   or keep formatting by hand.
 - **The feature list** lives in [ROADMAP.md](ROADMAP.md): each wanted change, with its purpose,
