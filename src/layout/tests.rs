@@ -17,6 +17,8 @@ use super::*;
 
 mod animations;
 mod fullscreen;
+// nuri(fullscreen-restore)
+mod nuri_fullscreen_restore;
 
 impl<W: LayoutElement> Default for Layout<W> {
     fn default() -> Self {

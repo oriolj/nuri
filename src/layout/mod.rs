@@ -4130,6 +4130,8 @@ impl<W: LayoutElement> Layout<W> {
                     .workspaces_mut()
                     .find(|ws| ws.has_window(&window_id))
                     .unwrap();
+                // nuri(fullscreen-restore): no return to its old column, it leaves the layout.
+                ws.scrolling_mut().nuri_forget_return_to(window);
                 ws.set_fullscreen(window, false);
                 ws.set_maximized(window, false);
 

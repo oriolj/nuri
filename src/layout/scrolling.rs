@@ -28,6 +28,9 @@ use crate::utils::transaction::{Transaction, TransactionBlocker};
 use crate::utils::ResizeEdge;
 use crate::window::ResolvedWindowRules;
 
+// nuri(fullscreen-restore): put a window back into its column after fullscreen or maximize.
+mod fullscreen_restore;
+
 /// Amount of touchpad movement to scroll the view for the width of one working area.
 const VIEW_GESTURE_WORKING_AREA_MOVEMENT: f64 = 1200.;
 
@@ -240,6 +243,10 @@ pub struct Column<W: LayoutElement> {
 
     /// Unique ID of this column.
     id: ColumnId,
+
+    /// nuri(fullscreen-restore): where this column's window came from, while it is fullscreen or
+    /// maximized after being expelled from a shared column.
+    nuri_return_to: Option<fullscreen_restore::ReturnTo<W::Id>>,
 }
 
 /// Extra per-tile data.
@@ -2938,6 +2945,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             return false;
         }
 
+        // nuri(fullscreen-restore): remember where the window came from.
+        let nuri_return_to = self.nuri_return_to_before(col_idx, window, is_fullscreen);
+
         let mut col = &mut self.columns[col_idx];
         let is_tabbed = col.display_mode == ColumnDisplay::Tabbed;
 
@@ -2951,6 +2961,12 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         }
 
         col.set_fullscreen(is_fullscreen);
+
+        // nuri(fullscreen-restore): back into the original column when returning to normal.
+        if self.nuri_return_to_after(col_idx, nuri_return_to) {
+            return true;
+        }
+        let col = &self.columns[col_idx];
 
         // With place_within_column, the tab indicator changes the column size immediately.
         self.data[col_idx].update(col);
@@ -2969,6 +2985,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             return false;
         }
 
+        // nuri(fullscreen-restore): remember where the window came from.
+        let nuri_return_to = self.nuri_return_to_before(col_idx, window, maximize);
+
         let mut col = &mut self.columns[col_idx];
         let is_tabbed = col.display_mode == ColumnDisplay::Tabbed;
 
@@ -2982,6 +3001,12 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         }
 
         col.set_maximized(maximize);
+
+        // nuri(fullscreen-restore): back into the original column when returning to normal.
+        if self.nuri_return_to_after(col_idx, nuri_return_to) {
+            return true;
+        }
+        let col = &self.columns[col_idx];
 
         // With place_within_column, the tab indicator changes the column size immediately.
         self.data[col_idx].update(col);
@@ -4068,6 +4093,7 @@ impl<W: LayoutElement> Column<W> {
             clock: tile.clock.clone(),
             options,
             id: ColumnId::next(),
+            nuri_return_to: None,
         };
 
         let pending_sizing_mode = tile.window().pending_sizing_mode();
