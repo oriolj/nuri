@@ -280,7 +280,8 @@ Deliberately **not** hooked: `Layout::workspaces()` (ext-workspace, IPC `Workspa
 `Layout::nuri_workspaces()` instead, see the review fixes below), `Layout::active_workspace()`
 and `Monitor::active_workspace_ref()`. Both keep returning the normal workspace under a shown
 scratchpad; a caller that means "the workspace the focused window is in" uses
-`Layout::nuri_active_workspace()` or `Monitor::nuri_active_workspace_ref()` instead. Every caller,
+`Layout::nuri_focus_workspace()` (was `nuri_active_workspace()`; it may answer the pinned layer)
+or `Monitor::nuri_active_workspace_ref()` (never the pinned layer) instead. Every caller,
 audited on 2026-12-11 (`grep -rn 'active_workspace()\|active_workspace_ref()' src`):
 
 | Caller | Gets | Why |
@@ -290,8 +291,8 @@ audited on 2026-12-11 (`grep -rn 'active_workspace()\|active_workspace_ref()' sr
 | `src/input/mod.rs`, the two horizontal-gesture sites (`mon.active_workspace_ref()`, the three-finger touchpad swipe and the Mod+middle-button drag) | the workspace underneath | they turn the id into a workspace index; `Layout::view_offset_gesture_begin()` then routes that index to the shown scratchpad |
 | `src/handlers/xdg_shell.rs`, the `.or_else(\|\| layout.active_workspace())` fallbacks | the workspace underneath | only reached without a monitor, when nothing can be shown |
 | `src/handlers/xdg_shell.rs`, the five configure sites | **the scratchpad** (`nuri_active_workspace_ref()`) | the window opens there |
-| `src/input/mod.rs` `focus-window-previous` with `scope=workspace` | **the scratchpad** (`nuri_active_workspace()`) | "the current workspace's windows" are the scratchpad's while it is shown (fixed 2026-12-11) |
-| `src/input/mod.rs` `Action::SetDynamicCastWindow` | **the scratchpad** (`nuri_active_workspace()`) | it casts the focused window (fixed 2026-12-11; before, it cast a window under the overlay) |
+| `src/input/mod.rs` `focus-window-previous` with `scope=workspace` | **the scratchpad** (`nuri_current_workspace()`, which under no scratchpad is the active workspace plus the monitor's pinned windows) | "the current workspace's windows" are the scratchpad's while it is shown (fixed 2026-12-11) |
+| `src/input/mod.rs` `Action::SetDynamicCastWindow` | **the scratchpad** (`nuri_focus_workspace()`) | it casts the focused window (fixed 2026-12-11; before, it cast a window under the overlay) |
 | `src/ui/mru.rs` `WindowMru::new` | **the scratchpad** | `on_current_workspace` (the Alt-Tab workspace scope) is true for the shown scratchpad's windows and false for the workspace under it (`Monitor::nuri_scratch_is_shown()`, fixed 2026-12-11; before, both were "current") |
 | `Monitor::active_workspace()` (mutable) and its users, such as `Layout::move_column_to_output` and `Monitor::move_down/up`, `focus_down/up` | **the scratchpad** | focused-window actions |
 
@@ -329,9 +330,9 @@ The review fixes, the `scratchpad` config section and the `open-in-scratchpad` w
 | `monitor.rs`: `update_render_elements` (the existing hook now passes `self.view_size`) | the backdrop is sized from the monitor, not from a scratchpad | overlay |
 | `niri-config/src/lib.rs`: the `mod` line, the `Config::nuri_scratchpads` field, `"scratchpad"` in the multipart list and its `match` arm; the `parse` snapshot gained `open_in_scratchpad: None` and `nuri_scratchpads: []` | the `scratchpad "name" { }` section (`niri-config/src/scratchpad.rs`) | config |
 | `niri-config/src/window_rule.rs`: one field; `src/window/mod.rs`: one field of `ResolvedWindowRules` and one `if let` in `compute` | the `open-in-scratchpad` rule | rule |
-| `src/handlers/xdg_shell.rs`: one `let ws = …` statement after each of the five places that pick the workspace an unmapped window is configured for (since 2026-12-12 it calls `nuri_scratch_configure_ws()`, see the next table) | a window with the rule is sized for its scratchpad | rule |
+| `src/handlers/xdg_shell.rs`: one `let ws = …` statement after each of the five places that pick the workspace an unmapped window is configured for (since 2026-12-12 it calls `nuri_ws_configure()`, see the next table) | a window with the rule is sized for its scratchpad | rule |
 | `src/handlers/compositor.rs`: two lines after the `Configured` state is unpacked at map | `nuri_scratch_rule_target()` replaces `workspace_id`, so the target is `AddWindowTarget::Workspace(<scratch id>)`, below `NextTo(parent)` | rule |
-| `src/input/mod.rs`: `focus-window-previous` and `SetDynamicCastWindow` (one changed line each: `nuri_active_workspace()`) | see the caller table above | routing |
+| `src/input/mod.rs`: `focus-window-previous` (one changed line: `nuri_current_workspace()`) and `SetDynamicCastWindow` (one changed line: `nuri_focus_workspace()`) | see the caller table above | routing |
 | `src/input/mod.rs`: `on_pointer_button` (the existing hook now passes `button`), `on_touch_down` and `on_tablet_tool_tip` (one statement each right after `contents_under()`, which must stay before it: the contents are those from before the hide) | left and right clicks, touch taps and pen taps on the backdrop hide the scratchpad | input |
 | `src/ui/mru.rs`: `WindowMru::new` (one line after `on_current_workspace`) | see the caller table above | routing |
 | `src/tests/mod.rs`: the `mod` line | client-server tests of the rule and the console size (`src/tests/nuri_scratchpad.rs`) | tests |
@@ -344,7 +345,7 @@ The second review round (2026-12-12, Codex and Antigravity on the whole branch) 
 
 | Function | Hook | Class |
 |---|---|---|
-| `src/handlers/xdg_shell.rs`: the same five places (the rule hook, replaced: still one statement each, now three lines) | `Layout::nuri_scratch_configure_ws(toplevel.parent(), output, rules, ws)`: the workspace the window will really open on, in the order the map follows: next to its parent (a parent in a scratchpad, shown or hidden: that scratchpad; a parent on a workspace: upstream's choice, and the rule does not apply), then the rule, then upstream's choice | rule |
+| `src/handlers/xdg_shell.rs`: the same five places (the rule hook, replaced: still one statement each, now three lines) | `Layout::nuri_ws_configure(&toplevel, output, rules, ws, normal)` (was `nuri_scratch_configure_ws`), directly or through `nuri_ws_initial` / `nuri_ws_unmaximize`: the workspace the window will really open on, in the order the map follows: next to its parent (a parent in a scratchpad, shown or hidden: that scratchpad; a parent on a workspace: upstream's choice, and the rule does not apply), then the rule, then upstream's choice | rule |
 | `monitor.rs`: `switch_workspace_auto_back_and_forth` (a prologue after the clamp) | `Monitor::nuri_scratch_hide_on_current_workspace()`: with `workspace-auto-back-and-forth`, `focus-workspace <the current one>` under a shown scratchpad hides it and stays (upstream jumped to the previous workspace, or did nothing without one) | routing |
 | `mod.rs`: `interactive_move_update`, the `Moving` branch (one line after `ws_id` is computed) | `Layout::nuri_scratch_insert_ws_id()`: over a shown scratchpad the drop target is the scratchpad, so a tile dragged inside a scratchpad with a `layout { }` override keeps it (`Monitor::insert_position()`, not hooked, names the workspace underneath) | drag |
 | `src/niri.rs`: `contents_under`, the `layer_surface_under` closure (one line where it handles the background and bottom layers) | `Monitor::nuri_scratch_layer_under_backdrop(popup)?`: no background or bottom layer surface under a shown scratchpad (their pop-ups stay) | input |
@@ -567,7 +568,7 @@ Learned building the reduced-height scratchpad (the console), 2026-12-11:
   `scrolling_insert_position()` work within it.
 - Upstream configures a dialog for the workspace that is active on its *parent's monitor*
   (`send_initial_configure` follows the parent's output, not its workspace), and maps it next to
-  its parent. `Layout::nuri_scratch_configure_ws()` (2026-12-12) makes the configure follow the
+  its parent. `Layout::nuri_ws_configure()` (2026-12-12) makes the configure follow the
   map where a scratchpad is involved: the dialog of a window in a scratchpad, hidden or shown, is
   sized for that scratchpad (its band, its layout override), and the dialog of a window on a
   workspace is not sized for the scratchpad shown over it nor for the one an `open-in-scratchpad`
@@ -737,19 +738,21 @@ our hooks are on, so no conflict shows the copy is stale. Each copy is marked in
 | Fork function | Copies (upstream) |
 |---|---|
 | `Scratchpads::refresh` (`src/layout/scratchpad.rs`) | the per-workspace loop of `Layout::refresh` (`ws.refresh`, the DnD scroll lock, the view offset gesture end) |
-| `Layout::nuri_scratch_add_window` | `Layout::add_window` (scrolling width, `make_tile`, the default height of scrolling windows, activation) |
+| `Workspace::nuri_add_new_window` (`src/layout/scratchpad.rs`; the one copy, for a scratchpad and for the pinned layer) | `Layout::add_window` (scrolling width, `make_tile`, `add_tile`) |
+| `Layout::nuri_scratch_add_window` | `Layout::add_window` (the default height of scrolling windows, activation) |
 | `Layout::nuri_scratch_interactive_move_begin` | `Layout::interactive_move_begin`, at zoom 1 |
 | `Layout::nuri_scratch_move_to_output` | `Layout::move_to_output` (the smart activation, `stop_move_animations`) |
-| `Monitor::nuri_render_scratchpad_contents` (`src/layout/monitor/scratchpad_overlay.rs`) | the render passes and their order in `Monitor::render_workspaces` |
+| `Monitor::nuri_render_scratchpad_contents` (`src/layout/monitor/scratchpad_overlay.rs`; also draws the pinned layer) | the render passes and their order in `Monitor::render_workspaces` |
 | `Monitor::nuri_render_scratchpad_faded` (same file) | the alpha animation path of `Tile::render` (offscreen render, offscreen data, `with_alpha`/`with_offset`) |
 | `Monitor::nuri_scratch_update_insert_hint_render_loc` (same file) | the insert hint block of `Monitor::update_render_elements` |
-| `Monitor::nuri_scratch_drop` (same file) | the drop in `Layout::interactive_move_end` (insert position, floating position, the move animation) |
+| `Monitor::nuri_scratch_drop` (same file) | the drop in `Layout::interactive_move_end` (insert position, the move animation) |
+| `nuri_drop_floating` (same file; the one copy, for a scratchpad and for the pinned layer) | the floating branch of that drop (floating position, the resized window's size, the move animation) |
 | `Niri::nuri_scratch_backdrop_press` (`src/input/nuri_scratchpad.rs`) | the guards of `Niri::window_under` (dialogs, lock, layers above the layout) |
 | `Niri::nuri_scratch_backdrop_click` (same file) | what `State::on_pointer_button` does for a press that hits no window (`focus_output`, the on-demand layer-shell focus) |
 | `dnd_scroll_x` (`src/layout/scratchpad.rs`) | the strip arithmetic of `Workspace::dnd_scroll_gesture_scroll` (the position relative to the working area, clamped; the trigger width shortened to half the area) |
 | `Scratchpad::tile_overhang_below` (same file) | the shadow's extent in `Shadow::update_render_elements` (`src/layout/shadow.rs`) and the focus ring around the tile in `Tile::update_render_elements` |
 | `Niri::nuri_scratch_keyboard_focus` (`src/input/nuri_scratchpad.rs`) | no copy, but it depends on the order of the fallbacks in `State::update_keyboard_focus` (`src/niri.rs`): compare the lines around the hook |
-| `Layout::nuri_scratch_configure_ws` (`src/layout/scratchpad.rs`) | the target choice at map in `src/handlers/compositor.rs` (the parent filter on the configured output, and the parent before a rule's workspace) |
+| `Layout::nuri_ws_configure` (`src/layout/scratchpad.rs`) | the target choice at map in `src/handlers/compositor.rs` (the parent filter on the configured output, and the parent before a rule's workspace) |
 | `apply_in_scratchpad` (`src/layout/tests/nuri_scratchpad.rs`) | the window searches of `Op::apply` for `AddWindowNextTo`, `AddWindowToNamedWorkspace`, `SetParent`, `Communicate` |
 
 ### At every upstream sync
@@ -827,18 +830,19 @@ Reached through existing `// nuri(scratchpad)` hooks, by broadening the callee o
 | `nuri_scratch_activate_window` | activating a pinned window gives it the keyboard focus (stage 2; in the overview it is only raised); activating a window of a workspace takes the focus from the layer of its monitor |
 | `Scratchpads::focus_mut()` (was `shown_mut()`), `hide_for_switch()` (was `hide()`), `Monitor::nuri_focus_workspace_ref()`, `nuri_split_active()`, `Layout::nuri_current_workspace()`, `nuri_scratch_underlying_ref`, `nuri_scratch_windows_for_mru`, `nuri_scratch_hide_for_overview` | stage 2: the focus routing, see below |
 | `nuri_scratch_dnd_hold_target` | the 750 ms drag-and-drop hold has no pinned target (upstream unwraps the lookup in `mon.workspaces`) |
-| `nuri_scratch_resolve_target`, `nuri_scratch_add_window`, `nuri_scratch_configure_ws` (behind the five `nuri_ws_*` functions since the rule) | a child of a pinned window (`AddWindowTarget::NextTo` a pinned parent makes upstream unwrap otherwise); configure and map use the same test |
+| `nuri_scratch_resolve_target`, `nuri_scratch_add_window`, `nuri_ws_configure` (the hook of the five configure sites, three directly and two through `nuri_ws_initial` and `nuri_ws_unmaximize`) | a child of a pinned window (`AddWindowTarget::NextTo` a pinned parent makes upstream unwrap otherwise); configure and map use the same test |
 | `nuri_rule_target` (was `nuri_scratch_rule_target`), `nuri_scratch_update_config`, `Scratchpads::from_config`, `nuri_scratch_attach_waiting` | the `open-pinned` rule, see below |
 | `nuri_scratch_interactive_move_begin`, `nuri_scratch_tile_render_pos`, `nuri_scratch_interactive_move_end` | a drag of a pinned window, the `Starting` move in `refresh`, the drop back into a pinned layer |
-| `nuri_scratch_move_to_output`, `Monitor::nuri_scratch_move_to_workspace` | `move-window-to-monitor` (stays pinned), `move-window-to-workspace` (unpins), by id |
+| `nuri_scratch_move_to_output`, `Monitor::nuri_scratch_move_to_workspace` | `move-window-to-monitor` (stays pinned), `move-window-to-workspace` (unpins), by id or for the focused pinned window. One path for a scratchpad's window and a pinned one: `Monitor::nuri_off_list_window()` resolves "no id" (the focused window of the shown scratchpad, else of the focused pinned layer) and `nuri_off_list_take_window()` takes it out with "was it the focused window"; only "stays pinned on the other monitor" (`Monitor::nuri_pinned_put_tile()`) is the pinned layer's own |
 | `Layout::nuri_workspaces()` | `src/input/move_grab.rs` finds a pinned window as floating, so a titlebar or touch drag does not take it for a tiled window |
 | `nuri_scratch_remove_output`, `nuri_scratch_attach_waiting`, `nuri_scratch_verify_invariants` | output removal (merge into the primary monitor's layer), the wait without outputs, the invariants |
 | `Monitor::nuri_render_scratchpads`, `nuri_scratch_window_under`, `nuri_scratch_resize_edges_under` (`scratchpad_overlay.rs`) | drawing right after the scratchpads and their dim; hit-testing when no scratchpad is shown |
 
 New lines in upstream files, all marked `// nuri(pinned)` (2026-12-12): `src/layout/mod.rs` 11
 marks, 22 lines (`mod pinned;`, six two-line hooks of stage 1, below, and four of stage 2: the
-focus trio and `add_window`); `src/layout/monitor.rs` 2 marks, 3 lines (the `mod pinned_layer;`
-and the hook in `workspace_switch_gesture_end`); `src/input/mod.rs` 2 (`mod nuri_pinned;` and one `do_action` arm);
+focus trio and `add_window`); `src/layout/monitor.rs` 1 mark, 2 lines (the `mod pinned_layer;`; the
+hook in `workspace_switch_gesture_end` is gone since the review of 2026-12-12, the existing
+scratchpad line in `workspace_switch_gesture_begin` calls `nuri_scratch_gesture_begin()` instead); `src/input/mod.rs` 2 (`mod nuri_pinned;` and one `do_action` arm);
 `niri-config/src/binds.rs` 2 (the two `Action` variants and the IPC conversion);
 `niri-config/src/window_rule.rs` 1 (the `open_pinned` field; plus one line in the snapshot of
 `niri-config/src/lib.rs`); `src/window/mod.rs` 3 (the resolved field, its resolution, and
@@ -853,15 +857,17 @@ the active workspace first and upstream then finds it there. Without them those 
 the layer through `workspaces_mut()` and give it a scrolling column (the invariant test catches
 that at once). They could not ride on a scratchpad hook: those functions had none.
 
-New mirrored code (`git grep -n 'nuri(pinned): mirrors'`), to re-diff at every sync with the
-table in § Mirrored upstream code:
+Mirrored code (`git grep -n 'nuri(pinned): mirrors'`), to re-diff at every sync with the
+table in § Mirrored upstream code. Since the review of 2026-12-12 the layer has two copies of
+its own; the rest is shared with the scratchpads, one copy each:
 
 | Fork function | Copies (upstream) |
 |---|---|
 | `Pinned::refresh` (`src/layout/pinned.rs`) | the per-workspace loop of `Layout::refresh`, with `is_active` and `is_focused` true only while the layer has the keyboard focus on the active monitor |
-| `Monitor::nuri_render_pinned` (`pinned_layer.rs`) | the two floating passes of `Monitor::render_workspaces` (`render_floating` for `MovingBetweenWorkspaces` and `Normal`), at zoom 1 without a crop |
-| `Monitor::nuri_pinned_drop` (`pinned_layer.rs`) | the floating branch of the drop in `Layout::interactive_move_end` |
-| `Layout::nuri_pinned_add_window` (`src/layout/pinned.rs`) | `Layout::add_window` for a floating window next to its parent (`resolve_scrolling_width`, `make_tile`, `add_tile`) |
+| `Layout::nuri_ws_initial` (`src/layout/scratchpad.rs`) | the fullscreen and maximized conditions of `send_initial_configure()` |
+| `Monitor::nuri_render_pinned` (`pinned_layer.rs`) | no copy of its own: it calls `nuri_render_scratchpad_contents` at the output's origin without a crop (the layer has no scrolling column and the insert hint never names it, so only the two floating passes draw) |
+| `Monitor::nuri_pinned_drop` (`pinned_layer.rs`) | no copy of its own: `nuri_drop_floating` |
+| `Layout::nuri_pinned_add_window`, `nuri_pinned_add_by_rule` (`src/layout/pinned.rs`) | no copy of their own: `Workspace::nuri_add_new_window` |
 | `Layout::nuri_pinned_move_begin` | no copy of its own: it feeds `nuri_scratch_interactive_move_begin`, which holds the copy of `Layout::interactive_move_begin` |
 
 What it taught:
@@ -939,18 +945,19 @@ call broader fork functions.
   `workspace_id`. Upstream then builds `AddWindowTarget::Workspace(id)` unless the window has a
   parent, `nuri_scratch_resolve_target()` recognises a pinned layer's id, and
   `Layout::nuri_pinned_add_window()` adds the window (`nuri_pinned_add_by_rule()`).
-- **Configure** (`src/handlers/xdg_shell.rs`, five sites): one fork function per site,
-  `nuri_ws_initial(toplevel, &output, &rules, ws, wants_fullscreen, wants_maximized)` and
-  `nuri_ws_maximize` / `nuri_ws_unmaximize` / `nuri_ws_fullscreen` /
-  `nuri_ws_unfullscreen(&toplevel, output, rules, ws[, *is_pending_maximized])`. Each works
-  out whether the window will be normal after what its site does next, and calls
-  `nuri_scratch_configure_ws(.., normal)`. They exist because **the hook runs before the site
-  sets the pending state**, so the toplevel cannot be asked: `nuri_ws_initial` mirrors the two
-  conditions of `send_initial_configure()` (marked `nuri(pinned): mirrors`),
-  `nuri_ws_unmaximize` reads the pending Fullscreen state (that request leaves it alone), and
-  `nuri_ws_unfullscreen` gets `is_pending_maximized`, which is not in the pending state while
-  the window is pending fullscreen. **At every sync: re-read those five sites against the five
-  functions.**
+- **Configure** (`src/handlers/xdg_shell.rs`, five sites): each calls
+  `Layout::nuri_ws_configure(&toplevel, output, rules, ws, normal)`, where `normal` says
+  whether the window will be neither fullscreen nor maximized after what the site does next.
+  The site has to say it because **the hook runs before the site sets the pending state**, so
+  the toplevel cannot be asked: `maximize_request()` and `fullscreen_request()` pass `false`,
+  `unfullscreen_request()` passes `!*is_pending_maximized` (which is not in the pending state
+  while the window is pending fullscreen), and two sites go through a wrapper that works it
+  out: `nuri_ws_initial(toplevel, &output, &rules, ws, wants_fullscreen, wants_maximized)`
+  mirrors the two conditions of `send_initial_configure()` (marked `nuri(pinned): mirrors`),
+  and `nuri_ws_unmaximize` reads the pending Fullscreen state (that request leaves it alone).
+  **At every sync: re-read those five sites against what each passes.** Whether a pinned
+  parent's child opens floating is asked of upstream's own
+  `ResolvedWindowRules::compute_open_floating(toplevel)`, not of a copy.
 - **Upstream sends a floating window that opens fullscreen or maximized two kinds of bounds**:
   the initial configure and the two "un" requests pass `is_floating` to
   `configure_new_window()` (bounds of the working area), the fullscreen and maximize requests
@@ -987,21 +994,23 @@ Built 2026-12-12 as approach X of the analysis in the next section.
   new window opens" (the five configure sites in `src/handlers/xdg_shell.rs`).
 - **One active window**: the `Layout::refresh` hook is now
   `let (is_active, is_focused) = (mon.nuri_scratchpads).refresh_flags(is_active, is_focused, ws.id());`
-  (false for every workspace of a monitor whose layer has the focus), and
+  (`(false, false)` for the workspace the layer took the focus over, which is the active one;
+  the other workspaces of the monitor keep upstream's flags, and are not focused anyway), and
   `Monitor::update_render_elements` gets `(workspaces, OffListActive { scratchpad, pinned })`
   from `nuri_split_active(is_active)`.
 - **Cleared by** (hook → fork function): `activate_workspace_with_anim_config` →
   `Scratchpads::hide_for_switch()` (the gesture begin keeps the plain `hide()`: a swipe that
-  settles back keeps the focus); `workspace_switch_gesture_end` →
-  `pinned_drop_stale_focus(new active id)`, new hook; `Layout::activate_window*` →
+  settles back keeps the focus, but through `Monitor::nuri_scratch_gesture_begin()`, which
+  first drops a focus that an earlier swipe left on another workspace); every refresh →
+  `Monitor::nuri_pinned_drop_stale_focus()`; `Layout::activate_window*` →
   `nuri_pinned_unfocus_for(window)` in the existing callee; `Layout::add_window` →
   `Monitor::nuri_pinned_window_added(&id, activate)`, new hook after `mon.add_window`, which
   clears if the new window became the active window of the active workspace; `Scratchpads::show()`;
   `nuri_scratch_hide_for_overview`; `Pinned::window_left()` when the layer empties;
   `focus_tiling` and `switch_focus_floating_tiling`, new hooks.
 - **Set by**: `Layout::nuri_pinned_pin` (if the window was `Layout::focus()` of its monitor),
-  `nuri_pinned_activate_window`, `Monitor::nuri_pinned_drop`, `nuri_pinned_move_to_output` with
-  activation,
+  `nuri_pinned_activate_window`, `Monitor::nuri_pinned_drop`, `nuri_scratch_move_to_output` for
+  a window that stays pinned, with activation (`Monitor::nuri_pinned_put_tile()`),
   `focus_floating` / `switch_focus_floating_tiling` (new hooks). All through
   `Monitor::nuri_pinned_take_focus()`, which refuses in the overview and with an empty layer. (The
   dialog of a focused pinned window needs no call: it becomes the active window of a layer that
@@ -1022,13 +1031,32 @@ What it taught:
   `Debug`, and its buffers print their color, so
   `format!("{:?}", tile.focus_ring()).contains(&format!("{:?}", Color32F::from(config.active_color)))`
   tells an active ring from an inactive one (`active_rings()` in the layout tests).
-- **A swipe away and back inside one event batch** (no refresh between) revived a stale focus
-  until the gesture end got its own hook: a refresh-time cleanup alone is not enough for state
-  keyed to "the active workspace".
+- **A swipe away and back inside one event batch** (no refresh between) revived a stale focus:
+  a refresh-time cleanup alone is not enough for state keyed to "the active workspace". The
+  gesture end had its own hook for it at first; since the review of 2026-12-12 the gesture
+  begin drops the stale focus instead (the fork line that was already there), because the only
+  way back to the old workspace inside one batch is another gesture or
+  `activate_workspace_with_anim_config`, and both are hooked. Between the end and the next
+  refresh the stale id counts for nothing: every reader goes through
+  `Scratchpads::pinned_focused(active id)`.
+- **Precedence in one place for those who only ask**: `Monitor::nuri_off_list_focus()` (a shown
+  scratchpad, then the focused pinned layer) is behind `nuri_focus_workspace_ref()`,
+  `nuri_off_list_window()` and `nuri_scratch_underlying_ref()`; `Scratchpads::focus_mut()` is
+  its mutable twin. `refresh_flags()` and `nuri_split_active()` need to know which of the three
+  it is and keep their own two lines. `Monitor::nuri_pinned_uncovered()` is the other shared
+  rule: pinned windows are reachable (a drag, focus-follows-mouse, `focus-window-previous`,
+  Alt-Tab) unless a scratchpad covers them.
+- **The record of a dragged pinned window belongs where the drag takes the tile**
+  (`Layout::nuri_pinned_remove_window()`, reached from `interactive_move_update()`), not where
+  the move begins: between the press and the first pointer motion the window is still in its
+  layer, and `move-window-to-workspace` took it out without clearing a record made at the
+  press, so the drop pinned it again. The record is overwritten by any removal from a pinned
+  layer unless a window is being dragged (the drag's own removal runs with the move state
+  cleared), and reset when a move begins.
 
 At every sync, for stage 2: `grep -n 'active_workspace_idx = ' src/layout/monitor.rs src/layout/mod.rs`
 and check that each write is either behind `activate_workspace_with_anim_config`, the gesture
-end, or harmless with a stale focus id (cleanup, insertion and removal of workspaces, which
+end (whose stale focus the next gesture begin or refresh drops), or harmless with a stale focus id (cleanup, insertion and removal of workspaces, which
 keep the same workspace active); and re-read the callers table below for new users of
 `active_workspace()` that act on the workspace and not on the focused window.
 
@@ -1052,7 +1080,7 @@ relative to it) or on the **workspace**:
 | `Monitor::active_workspace()` in `monitor.rs`: `move_down/up_or_to_workspace_down/up`, `focus_window_or_workspace_down/up` | 4 | window | yes, right |
 | `Layout::move_column_to_output` (`current.active_workspace()`) | 1 | window | yes, right: with the floating space focused it calls `move_to_output(None, …)`, which is hooked |
 | `Monitor::active_window()`: `Layout::focus_with_output` (the keyboard focus, and every `layout.focus()` user in `src/input/mod.rs`: close, fullscreen, screenshot, …), `add_workspace_for_move`, the focused-window test in `Layout::move_to_output` and `Monitor::move_to_workspace` (both hooked), `Monitor::active_window_visual_rectangle` | 5 | window | yes, right (the two hooked moves decide in the fork callee: stay pinned across monitors, unpin to a workspace) |
-| `src/input/mod.rs` `ToggleWindowRuleOpacity` (`active_workspace_mut()`), `SetDynamicCastWindow` (`nuri_active_workspace()`) | 2 | window | yes, right |
+| `src/input/mod.rs` `ToggleWindowRuleOpacity` (`active_workspace_mut()`), `SetDynamicCastWindow` (`nuri_focus_workspace()`) | 2 | window | yes, right |
 | `src/handlers/xdg_shell.rs`, five configure sites (`mon.nuri_active_workspace_ref()`) | 5 | **workspace** (where a new window opens) | yes, wrong: a new window never opens pinned. The fork function splits in two (focus routing vs where windows open) |
 | `src/input/mod.rs` `focus-window-previous` with the workspace scope, `src/ui/mru.rs` `on_current_workspace` | 2 | **workspace** | yes, wrong or a choice: the scope should stay the real workspace |
 | `Layout::active_workspace()` (`src/ipc/server.rs` focused workspace, `src/a11y.rs`, the five `.or_else` fallbacks in `xdg_shell.rs`), `Monitor::active_workspace_ref()` (the two horizontal gesture sites in `src/input/mod.rs`), `Monitor::fullscreen_window_above_top_layer`, `remove_output`, `activate_workspace_with_anim_config`, `workspace_switch_gesture_end` (direct index) | 13 | **workspace** | no: none of them goes through the redirected functions (the scratchpad left them alone on purpose), so they stay right |

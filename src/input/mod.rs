@@ -2736,7 +2736,7 @@ impl State {
                     .niri
                     .layout
                     // nuri(scratchpad): the focused window of a shown scratchpad.
-                    .nuri_active_workspace()
+                    .nuri_focus_workspace()
                     .and_then(|ws| ws.active_window())
                     .map(|mapped| mapped.id().get());
                 if let Some(id) = id {

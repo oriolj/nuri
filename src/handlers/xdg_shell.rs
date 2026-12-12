@@ -531,7 +531,7 @@ impl XdgShellHandler for State {
                         .or_else(|| self.niri.layout.active_workspace());
                     // nuri(scratchpad): where it will open: by its parent or a nuri window rule.
                     let ws = (self.niri.layout)
-                        .nuri_ws_maximize(&toplevel, output, rules, ws);
+                        .nuri_ws_configure(&toplevel, output, rules, ws, false);
 
                     if let Some(ws) = ws {
                         // If the window is pending fullscreen, then this will do nothing. But
@@ -755,7 +755,7 @@ impl XdgShellHandler for State {
                         .or_else(|| self.niri.layout.active_workspace());
                     // nuri(scratchpad): where it will open: by its parent or a nuri window rule.
                     let ws = (self.niri.layout)
-                        .nuri_ws_fullscreen(&toplevel, output, rules, ws);
+                        .nuri_ws_configure(&toplevel, output, rules, ws, false);
 
                     if let Some(ws) = ws {
                         toplevel.with_pending_state(|state| {
@@ -854,7 +854,7 @@ impl XdgShellHandler for State {
                         });
                     // nuri(scratchpad): where it will open: by its parent or a nuri window rule.
                     let ws = (self.niri.layout)
-                        .nuri_ws_unfullscreen(&toplevel, output, rules, ws, *is_pending_maximized);
+                        .nuri_ws_configure(&toplevel, output, rules, ws, !*is_pending_maximized);
 
                     if let Some(ws) = ws {
                         toplevel.with_pending_state(|state| {

@@ -1934,7 +1934,7 @@ impl<W: LayoutElement> Monitor<W> {
 
     pub fn workspace_switch_gesture_begin(&mut self, is_touchpad: bool) {
         // nuri(scratchpad): a workspace switch gesture hides the shown scratchpad.
-        self.nuri_scratchpads.hide();
+        self.nuri_scratch_gesture_begin();
         let center_idx = self.active_workspace_idx;
         let current_idx = self.workspace_render_idx();
 
@@ -2167,8 +2167,6 @@ impl<W: LayoutElement> Monitor<W> {
         }
 
         self.active_workspace_idx = new_idx;
-        // nuri(pinned): a swipe that ends on another workspace takes the focus from the layer.
-        self.nuri_scratchpads.pinned_drop_stale_focus(self.workspaces[new_idx].id());
         self.workspace_switch = Some(WorkspaceSwitch::Animation(Animation::new(
             self.clock.clone(),
             gesture.current_idx,

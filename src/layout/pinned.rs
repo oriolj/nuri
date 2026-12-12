@@ -123,9 +123,13 @@ impl<W: LayoutElement> Pinned<W> {
     }
 
     /// Takes a window out of the layer.
-    fn take_window(&mut self, window: &W::Id) -> Option<RemovedTile<W>> {
+    pub(super) fn take_window(
+        &mut self,
+        window: &W::Id,
+        transaction: Transaction,
+    ) -> Option<RemovedTile<W>> {
         let ws = self.ws.as_mut().filter(|ws| ws.has_window(window))?;
-        let removed = ws.remove_tile(window, Transaction::new());
+        let removed = ws.remove_tile(window, transaction);
         self.window_left();
         Some(removed)
     }
@@ -139,8 +143,9 @@ impl<W: LayoutElement> Pinned<W> {
 
     /// Like `Monitor::update_render_elements()` for a workspace. `is_active`: the layer has the
     /// keyboard focus on the active monitor, so its focused window draws the active ring.
+    /// Nothing to do for a layer without a window (a closing window's animation draws itself).
     pub(super) fn update_render_elements(&mut self, is_active: bool) {
-        if let Some(ws) = &mut self.ws {
+        if let Some(ws) = self.ws.as_mut().filter(|ws| ws.has_windows()) {
             ws.update_render_elements(is_active, super::RenderLayer::MovingBetweenWorkspaces);
             ws.update_render_elements(is_active, super::RenderLayer::Normal);
         }
@@ -171,18 +176,9 @@ fn move_all<W: LayoutElement>(from: &mut Workspace<W>, to: &mut Workspace<W>) {
     // Topmost first; adding puts a window on top, so the bottom one goes first.
     let ids: Vec<_> = from.tiles().map(|tile| tile.window().id().clone()).collect();
     for id in ids.iter().rev() {
-        let removed = from.remove_tile(id, Transaction::new());
-        let mut tile = removed.tile;
-        tile.stop_move_animations();
-        to.add_tile(
-            tile,
-            WorkspaceAddWindowTarget::Auto,
-            ActivateWindow::No,
-            removed.width,
-            removed.is_full_width,
-            true,
-            None,
-        );
+        let mut removed = from.remove_tile(id, Transaction::new());
+        removed.tile.stop_move_animations();
+        add_floating(to, removed);
     }
 }
 
@@ -200,8 +196,10 @@ impl<W: LayoutElement> Scratchpads<W> {
     /// active workspace: a shown scratchpad comes first, and the focus the layer took over
     /// another workspace is gone.
     pub(super) fn pinned_focused(&self, active: WorkspaceId) -> bool {
-        let has_windows = (self.pinned.ws.as_ref()).is_some_and(|ws| ws.has_windows());
-        !self.is_shown() && self.pinned.focus == Some(active) && has_windows
+        // The cheap test first: this is asked for every workspace at every refresh.
+        self.pinned.focus == Some(active)
+            && !self.is_shown()
+            && (self.pinned.ws.as_ref()).is_some_and(|ws| ws.has_windows())
     }
 
     /// Hook of `Monitor::active_workspace()`, with the id of the monitor's active workspace:
@@ -240,16 +238,6 @@ impl<W: LayoutElement> Scratchpads<W> {
         (is_active, is_focused && !self.is_shown())
     }
 
-    /// Hook of `Monitor::workspace_switch_gesture_end()`, with the id of the workspace that is
-    /// now the active one, and at every refresh: the focus the layer took over a workspace
-    /// that is no longer the active one is gone for good, so that coming back to that
-    /// workspace does not bring it back.
-    pub(super) fn pinned_drop_stale_focus(&mut self, active: WorkspaceId) {
-        if !self.pinned_focused(active) {
-            self.pinned.focus = None;
-        }
-    }
-
     /// The pinned layer loses the keyboard focus.
     pub(super) fn pinned_unfocus(&mut self) {
         self.pinned.focus = None;
@@ -262,10 +250,17 @@ impl<W: LayoutElement> Monitor<W> {
         self.nuri_scratchpads.pinned.workspace()
     }
 
+    /// This monitor's pinned layer, unless a shown scratchpad covers it: then its windows are
+    /// out of reach, for the pointer (a drag, focus-follows-mouse) and for the window
+    /// switchers (`focus-window-previous`, Alt-Tab).
+    pub(super) fn nuri_pinned_uncovered(&self) -> Option<&Workspace<W>> {
+        self.nuri_pinned().filter(|_| !self.nuri_scratchpads.is_shown())
+    }
+
     /// Whether this monitor's pinned layer has the keyboard focus (of this monitor: the window
     /// that is focused when the monitor is the active one).
     pub fn nuri_pinned_focused(&self) -> bool {
-        let active = self.workspaces[self.active_workspace_idx].id();
+        let active = self.active_workspace_ref().id();
         self.nuri_scratchpads.pinned_focused(active)
     }
 
@@ -283,10 +278,15 @@ impl<W: LayoutElement> Monitor<W> {
     /// `active_window_visual_rectangle()`. Where a new window opens is
     /// `nuri_active_workspace_ref()`, which never answers the pinned layer.
     pub fn nuri_focus_workspace_ref(&self) -> &Workspace<W> {
-        match self.nuri_pinned().filter(|_| self.nuri_pinned_focused()) {
-            Some(ws) => ws,
-            None => self.nuri_active_workspace_ref(),
-        }
+        self.nuri_off_list_focus().unwrap_or(self.active_workspace_ref())
+    }
+
+    /// The workspace off the lists that the focused window is in: a shown scratchpad first,
+    /// then the pinned layer with the keyboard focus. The shared twin of
+    /// `Scratchpads::focus_mut()`, and the one place with that order for those who only ask.
+    pub(super) fn nuri_off_list_focus(&self) -> Option<&Workspace<W>> {
+        let pinned = self.nuri_pinned().filter(|_| self.nuri_pinned_focused());
+        self.nuri_scratchpads.shown().or(pinned)
     }
 
     /// Hook at the start of `Monitor::update_render_elements()`, given whether the monitor is
@@ -308,10 +308,14 @@ impl<W: LayoutElement> Monitor<W> {
         (workspaces, off_list)
     }
 
-    /// At every refresh: see `Scratchpads::pinned_drop_stale_focus()`.
+    /// At every refresh, and when a workspace switch gesture begins
+    /// (`nuri_scratch_gesture_begin()`): the focus the layer took over a workspace that is no
+    /// longer the active one (a swipe ended on another one) is gone for good, so that coming
+    /// back to that workspace does not bring it back.
     pub(super) fn nuri_pinned_drop_stale_focus(&mut self) {
-        let active = self.workspaces[self.active_workspace_idx].id();
-        self.nuri_scratchpads.pinned_drop_stale_focus(active);
+        if !self.nuri_pinned_focused() {
+            self.nuri_scratchpads.pinned_unfocus();
+        }
     }
 
     /// Gives the keyboard focus (of this monitor) to the pinned layer, on its focused window.
@@ -322,7 +326,7 @@ impl<W: LayoutElement> Monitor<W> {
             return false;
         }
         self.nuri_scratchpads.hide();
-        let active = self.workspaces[self.active_workspace_idx].id();
+        let active = self.active_workspace_ref().id();
         self.nuri_scratchpads.pinned.focus = Some(active);
         true
     }
@@ -336,7 +340,7 @@ impl<W: LayoutElement> Monitor<W> {
         if matches!(activate, ActivateWindow::No) {
             return;
         }
-        let ws = &self.workspaces[self.active_workspace_idx];
+        let ws = self.active_workspace_ref();
         if ws.active_window().is_some_and(|win| win.id() == id) {
             self.nuri_scratchpads.pinned_unfocus();
         }
@@ -372,15 +376,6 @@ impl<W: LayoutElement> Layout<W> {
             .find(|ws| ws.has_window(window))
     }
 
-    /// The pinned layer a window is in.
-    pub(super) fn nuri_pinned_ws_mut(&mut self, window: &W::Id) -> Option<&mut Workspace<W>> {
-        let on_monitors = monitors_mut(&mut self.monitor_set)
-            .iter_mut()
-            .filter_map(|mon| mon.nuri_scratchpads.pinned.workspace_mut());
-        let no_outputs = self.nuri_scratchpads.pinned.workspace_mut();
-        on_monitors.chain(no_outputs).find(|ws| ws.has_window(window))
-    }
-
     /// Called from the hook of `Layout::remove_window()`: takes a pinned window out of its
     /// layer (it closed, or an interactive move takes it).
     pub(super) fn nuri_pinned_remove_window(
@@ -393,8 +388,7 @@ impl<W: LayoutElement> Layout<W> {
             .map(|mon| &mut mon.nuri_scratchpads.pinned);
         let mut all = on_monitors.chain(std::iter::once(&mut self.nuri_scratchpads.pinned));
         let pinned = all.find(|pinned| pinned.has_window(window))?;
-        let removed = pinned.ws.as_mut()?.remove_tile(window, transaction);
-        pinned.window_left();
+        let removed = pinned.take_window(window, transaction)?;
         // If a drag takes it (`Layout::interactive_move_update()`), its drop pins it again.
         // Recorded here and not when the move begins: until the first pointer motion the
         // window is still in its layer, and an action can unpin it. Not while a window is
@@ -465,7 +459,7 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     /// The `open-pinned` window rule at a new window's configure
-    /// (`nuri_scratch_configure_ws()`): the pinned layer it will open in, to size it for.
+    /// (`nuri_ws_configure()`): the pinned layer it will open in, to size it for.
     /// `normal`: the window will be neither fullscreen nor maximized. `output`: where it was
     /// configured to open (a rule's `open-on-output`, or the active monitor at the time).
     pub(super) fn nuri_pinned_rule_workspace(
@@ -530,10 +524,8 @@ impl<W: LayoutElement> Layout<W> {
         if matches!(self.monitor_set, MonitorSet::NoOutputs { .. }) {
             // Without outputs it waits with the other pinned windows.
             let ws = self.nuri_pinned_ensure_no_outputs();
-            let scrolling_width = ws.resolve_scrolling_width(&window, width);
-            let tile = ws.make_tile(window);
             let target = WorkspaceAddWindowTarget::Auto;
-            ws.add_tile(tile, target, activate, scrolling_width, false, true, None);
+            ws.nuri_add_new_window(window, target, activate, width, false, true);
             return None;
         }
         let MonitorSet::Normal {
@@ -560,12 +552,9 @@ impl<W: LayoutElement> Layout<W> {
             ActivateWindow::No
         };
 
-        // nuri(pinned): mirrors Layout::add_window()
         let ws = mon.nuri_pinned_ensure();
-        let scrolling_width = ws.resolve_scrolling_width(&window, width);
-        let tile = ws.make_tile(window);
         let target = WorkspaceAddWindowTarget::Auto;
-        ws.add_tile(tile, target, activate_in_layer, scrolling_width, false, true, None);
+        ws.nuri_add_new_window(window, target, activate_in_layer, width, false, true);
 
         let focused = takes_focus && mon.nuri_pinned_take_focus();
         if focused && matches!(activate, ActivateWindow::Yes) {
@@ -574,27 +563,17 @@ impl<W: LayoutElement> Layout<W> {
         Some(&monitors[mon_idx].output)
     }
 
-    /// Called from `nuri_scratch_verify_invariants()`.
+    /// Called from `nuri_scratch_verify_invariants()`, which checks what a pinned layer has in
+    /// common with a scratchpad (`nuri_off_list_verify_invariants()`).
     #[cfg(test)]
     pub(super) fn nuri_pinned_verify_invariants(&self) {
-        let move_win_id = match &self.interactive_move {
-            Some(super::InteractiveMoveState::Starting { window_id, .. }) => Some(window_id),
-            _ => None,
-        };
-
         for (mon, ws) in self.nuri_pinned_iter() {
             assert!(
                 ws.scrolling().columns().next().is_none(),
                 "the pinned layer has no scrolling column"
             );
-            assert!(ws.name().is_none(), "the pinned layer has no name");
             assert!(ws.layout_config().is_none());
             assert_eq!(ws.nuri_band, Default::default());
-            assert_eq!(self.clock, ws.clock);
-            assert!(
-                self.workspaces().all(|(_, _, other)| other.id() != ws.id()),
-                "the pinned layer is in no workspace list"
-            );
             for win in ws.windows() {
                 assert!(
                     win.pending_sizing_mode().is_normal(),
@@ -607,46 +586,25 @@ impl<W: LayoutElement> Layout<W> {
                 "the pinned layer's focused window is a floating one"
             );
 
-            match mon {
-                Some(mon) => {
-                    if mon.nuri_scratchpads.pinned.focus.is_some() {
-                        assert!(ws.has_windows(), "an empty pinned layer has no focus");
-                        assert!(
-                            !mon.nuri_scratchpads.is_shown(),
-                            "under a shown scratchpad the pinned layer has no focus"
-                        );
-                        assert!(!mon.overview_open, "in the overview it has none either");
-                        // Not asserted: that it was taken over the workspace that is still
-                        // the active one. Upstream changes the active workspace in places
-                        // without a hook (a named workspace going to its own output when
-                        // that connects, for one); the stale focus counts for nothing
-                        // (`Scratchpads::pinned_focused()`) and the next refresh drops it.
-                    }
-                    assert_eq!(ws.current_output(), Some(&mon.output));
-                    assert_eq!(ws.view_size(), mon.view_size());
-                    assert_eq!(ws.view_size(), super::output_size(&mon.output));
-                    assert_eq!(
-                        ws.working_area(),
-                        super::workspace::compute_working_area(&mon.output),
-                        "the pinned layer's working area is its output's"
-                    );
-                    assert_eq!(
-                        ws.scale().fractional_scale(),
-                        mon.scale().fractional_scale()
-                    );
-                    assert_eq!(ws.scale().integer_scale(), mon.scale().integer_scale());
-                    assert_eq!(
-                        ws.base_options, mon.options,
-                        "the pinned layer's base options are its monitor's options"
-                    );
-                }
-                None => {
-                    assert!(ws.current_output().is_none());
-                    assert_eq!(ws.base_options, self.options);
-                }
+            let Some(mon) = mon else {
+                continue;
+            };
+            if mon.nuri_scratchpads.pinned.focus.is_some() {
+                assert!(ws.has_windows(), "an empty pinned layer has no focus");
+                assert!(
+                    !mon.nuri_scratchpads.is_shown(),
+                    "under a shown scratchpad the pinned layer has no focus"
+                );
+                assert!(!mon.overview_open, "in the overview it has none either");
+                // Not asserted: that it was taken over the workspace that is still the active
+                // one. Upstream changes the active workspace in places without a hook (a named
+                // workspace going to its own output when that connects, for one); the stale
+                // focus counts for nothing (`Scratchpads::pinned_focused()`) and the next
+                // refresh drops it.
             }
-
-            ws.verify_invariants(move_win_id);
+            assert_eq!(ws.view_size(), mon.view_size());
+            assert_eq!(ws.scale().fractional_scale(), mon.scale().fractional_scale());
+            assert_eq!(ws.scale().integer_scale(), mon.scale().integer_scale());
         }
 
         if matches!(self.monitor_set, MonitorSet::Normal { .. }) {
@@ -681,31 +639,18 @@ fn add_floating<W: LayoutElement>(ws: &mut Workspace<W>, removed: RemovedTile<W>
 }
 
 impl<W: LayoutElement> Monitor<W> {
-    /// Called from the hook of `Monitor::move_to_workspace()`: a pinned window (by id, or the
-    /// focused one of the layer that has the keyboard focus) is unpinned and moved to workspace
-    /// `idx` of this monitor. Returns whether the window was pinned here.
-    pub(super) fn nuri_pinned_move_to_workspace(
-        &mut self,
-        window: &W::Id,
-        idx: usize,
-        activate: ActivateWindow,
-    ) -> bool {
-        let was_focused = (self.nuri_pinned_focused_window()).is_some_and(|win| win.id() == window);
-        let Some(mut removed) = self.nuri_scratchpads.pinned.take_window(window) else {
+    /// Adds a tile to this monitor's pinned layer, on top, where its stored position says.
+    /// With `focus` it becomes the layer's focused window and the layer takes the keyboard
+    /// focus. Returns whether it did (not in the overview).
+    pub(super) fn nuri_pinned_put_tile(&mut self, removed: RemovedTile<W>, focus: bool) -> bool {
+        let id = removed.tile.window().id().clone();
+        let ws = self.nuri_pinned_ensure();
+        add_floating(ws, removed);
+        if !focus {
             return false;
-        };
-        // Placed as a new window, like one moved out of a scratchpad.
-        removed.tile.stop_move_animations();
-
-        let new_idx = idx.min(self.workspaces.len() - 1);
-        let new_id = self.workspaces[new_idx].id();
-        // The focus follows the focused window, as upstream's does.
-        self.nuri_scratch_put_tile(removed, new_id, activate.map_smart(|| was_focused));
-
-        if self.workspace_switch.is_none() {
-            self.clean_up_workspaces();
         }
-        true
+        ws.activate_window(&id);
+        self.nuri_pinned_take_focus()
     }
 
     /// Called from the hook of `Layout::advance_animations()`: whether the window is pinned
@@ -793,12 +738,7 @@ impl<W: LayoutElement> Layout<W> {
             add_floating(self.nuri_pinned_ensure_no_outputs(), removed);
             return true;
         };
-        let mon = &mut monitors_mut(&mut self.monitor_set)[idx];
-        add_floating(mon.nuri_pinned_ensure(), removed);
-        if was_focused {
-            mon.nuri_pinned_ensure().activate_window(id);
-            mon.nuri_pinned_take_focus();
-        }
+        monitors_mut(&mut self.monitor_set)[idx].nuri_pinned_put_tile(removed, was_focused);
         true
     }
 
@@ -815,19 +755,20 @@ impl<W: LayoutElement> Layout<W> {
     fn nuri_pinned_unpin(&mut self, id: &W::Id, activate: bool) -> bool {
         match &mut self.monitor_set {
             MonitorSet::Normal { monitors, .. } => {
-                let Some(mon) = (monitors.iter_mut()).find(|mon| mon.nuri_pinned_has_window(id))
-                else {
-                    return false;
-                };
-                let Some(removed) = mon.nuri_scratchpads.pinned.take_window(id) else {
+                let taken = monitors.iter_mut().find_map(|mon| {
+                    let pinned = &mut mon.nuri_scratchpads.pinned;
+                    Some((pinned.take_window(id, Transaction::new())?, mon))
+                });
+                let Some((removed, mon)) = taken else {
                     return false;
                 };
                 let activate = activate && !mon.nuri_scratchpads.is_shown();
-                let ws_id = mon.workspaces[mon.active_workspace_idx].id();
+                let ws_id = mon.active_workspace_ref().id();
                 mon.nuri_scratch_put_tile(removed, ws_id, activate);
             }
             MonitorSet::NoOutputs { workspaces } => {
-                let Some(removed) = self.nuri_scratchpads.pinned.take_window(id) else {
+                let pinned = &mut self.nuri_scratchpads.pinned;
+                let Some(removed) = pinned.take_window(id, Transaction::new()) else {
                     return false;
                 };
                 if workspaces.is_empty() {
@@ -878,28 +819,25 @@ impl<W: LayoutElement> Layout<W> {
     /// workspace under it stays the active workspace, and a scratchpad shown there hides. In
     /// the overview the window only comes to the top. Returns whether the window is pinned.
     pub(super) fn nuri_pinned_activate_window(&mut self, window: &W::Id, raise: bool) -> bool {
-        if !self.nuri_pinned_has_window(window) {
-            return false;
-        }
         let MonitorSet::Normal {
             monitors,
             active_monitor_idx,
             ..
         } = &mut self.monitor_set
         else {
-            return true;
+            // Pinned and waiting without outputs: nothing to focus.
+            return self.nuri_scratchpads.pinned.has_window(window);
         };
         let Some(mon_idx) = (monitors.iter()).position(|mon| mon.nuri_pinned_has_window(window))
         else {
-            return true;
+            return false;
         };
         let mon = &mut monitors[mon_idx];
-        let Some(ws) = mon.nuri_scratchpads.pinned.workspace_mut() else {
-            return true;
-        };
+        let overview_open = mon.overview_open;
+        let ws = mon.nuri_pinned_ensure();
         if raise {
             ws.activate_window(window);
-        } else if !mon.overview_open {
+        } else if !overview_open {
             ws.activate_window_without_raising(window);
         }
         if mon.nuri_pinned_take_focus() {
@@ -949,90 +887,11 @@ impl<W: LayoutElement> Layout<W> {
     /// has no tiled window, and on the way out the workspace is first told to focus its
     /// floating windows, so that the switch lands on the tiled ones.
     pub(super) fn nuri_pinned_switch_focus(&mut self) {
-        let Some(mon) = self.active_monitor() else {
-            return;
+        let Some(mon) = self.active_monitor().filter(|mon| mon.nuri_pinned_focused()) else {
+            return self.nuri_pinned_focus_floating();
         };
-        if mon.nuri_scratchpads.is_shown() {
-            return;
-        }
-        if mon.nuri_pinned_focused() {
-            mon.nuri_scratchpads.pinned_unfocus();
-            mon.active_workspace().focus_floating();
-        } else if mon.nuri_focus_workspace_ref().floating().is_empty() {
-            mon.nuri_pinned_take_focus();
-        }
-    }
-
-    /// Called from the hook of `Layout::move_to_output()`: a pinned window (by id, or the
-    /// focused pinned window) stays pinned on the monitor it moves to (`move-window-to-monitor`),
-    /// or is unpinned onto workspace `target_ws_idx` there (`move-window-to-workspace` across
-    /// monitors). The focus follows the focused window, as upstream's does. Returns whether
-    /// the window is pinned.
-    pub(super) fn nuri_pinned_move_to_output(
-        &mut self,
-        window: &W::Id,
-        output: &Output,
-        target_ws_idx: Option<usize>,
-        activate: ActivateWindow,
-    ) -> bool {
-        if !self.nuri_pinned_has_window(window) {
-            return false;
-        }
-        let MonitorSet::Normal {
-            monitors,
-            active_monitor_idx,
-            ..
-        } = &mut self.monitor_set
-        else {
-            return true;
-        };
-        let Some(mon_idx) = (monitors.iter()).position(|mon| mon.nuri_pinned_has_window(window))
-        else {
-            return true;
-        };
-        let Some(new_idx) = monitors.iter().position(|mon| &mon.output == output) else {
-            return true;
-        };
-        let was_focused = mon_idx == *active_monitor_idx
-            && (monitors[mon_idx].nuri_pinned_focused_window())
-                .is_some_and(|win| win.id() == window);
-        let activate = activate.map_smart(|| was_focused);
-
-        let Some(ws_idx) = target_ws_idx else {
-            if new_idx == mon_idx {
-                return true;
-            }
-            let Some(mut removed) = monitors[mon_idx].nuri_scratchpads.pinned.take_window(window)
-            else {
-                return true;
-            };
-            // The layout does not know where the monitors are: no animation between them.
-            removed.tile.stop_move_animations();
-            let mon = &mut monitors[new_idx];
-            add_floating(mon.nuri_pinned_ensure(), removed);
-            if activate {
-                mon.nuri_pinned_ensure().activate_window(window);
-                if mon.nuri_pinned_take_focus() {
-                    *active_monitor_idx = new_idx;
-                }
-            }
-            return true;
-        };
-
-        let Some(ws) = monitors[new_idx].workspaces.get(ws_idx) else {
-            return true;
-        };
-        let ws_id = ws.id();
-        let Some(mut removed) = monitors[mon_idx].nuri_scratchpads.pinned.take_window(window)
-        else {
-            return true;
-        };
-        removed.tile.stop_move_animations();
-        monitors[new_idx].nuri_scratch_put_tile(removed, ws_id, activate);
-        if activate {
-            *active_monitor_idx = new_idx;
-        }
-        true
+        mon.nuri_scratchpads.pinned_unfocus();
+        mon.active_workspace().focus_floating();
     }
 
     /// Called from the hook of `Layout::add_window()` for a new window whose parent is pinned
@@ -1040,7 +899,7 @@ impl<W: LayoutElement> Layout<W> {
     /// window that opens floating goes into the parent's layer, right above it; one that opens
     /// tiled (an `open-floating false` rule, or fullscreen or maximized from the start) opens
     /// on its parent's monitor as a window without a parent would, and the parent stays pinned.
-    /// `nuri_scratch_configure_ws()` sizes the window for the same place.
+    /// `nuri_ws_configure()` sizes the window for the same place.
     ///
     /// And for a new window that the `open-pinned` rule sent to a pinned layer
     /// (`AddWindowTarget::Workspace` with the layer's id): `nuri_pinned_add_by_rule()`.
@@ -1075,7 +934,7 @@ impl<W: LayoutElement> Layout<W> {
 
         let ws = parent
             .filter(|_| opens_pinned)
-            .and_then(|parent| Some((parent, self.nuri_pinned_ws_mut(parent)?)));
+            .and_then(|parent| Some((parent, self.nuri_scratch_ws_mut(parent)?)));
         let Some((parent, ws)) = ws else {
             let target = match &output {
                 Some(output) => AddWindowTarget::Output(output),
@@ -1092,18 +951,8 @@ impl<W: LayoutElement> Layout<W> {
             );
         };
 
-        // nuri(pinned): mirrors Layout::add_window()
-        let scrolling_width = ws.resolve_scrolling_width(&window, width);
-        let tile = ws.make_tile(window);
-        ws.add_tile(
-            tile,
-            WorkspaceAddWindowTarget::NextTo(parent),
-            activate,
-            scrolling_width,
-            is_full_width,
-            true,
-            None,
-        );
+        let target = WorkspaceAddWindowTarget::NextTo(parent);
+        ws.nuri_add_new_window(window, target, activate, width, is_full_width, true);
 
         let output = output?;
         self.outputs().find(|o| **o == output)
@@ -1125,10 +974,8 @@ impl<W: LayoutElement> Layout<W> {
             // Pinned without outputs: nothing to drag.
             return self.nuri_pinned_has_window(window_id).then_some(None);
         };
-        if mon.output() != output
-            || self.overview_progress.is_some()
-            || mon.nuri_scratchpads.is_shown()
-        {
+        let refused = self.overview_progress.is_some() || mon.nuri_pinned_uncovered().is_none();
+        if mon.output() != output || refused {
             return Some(None);
         }
         Some(mon.nuri_pinned_tile_pos(window_id))
@@ -1141,7 +988,7 @@ impl<W: LayoutElement> Layout<W> {
         window: &W::Id,
         output: &Output,
     ) -> Option<(Point<f64, Logical>, f64)> {
-        let mon = (self.nuri_monitors().iter()).find(|mon| mon.output() == output)?;
+        let mon = self.monitor_for_output(output)?;
         Some((mon.nuri_pinned_tile_pos(window)?, 1.))
     }
 

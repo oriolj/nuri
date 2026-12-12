@@ -3,33 +3,13 @@
 
 use smithay::backend::renderer::Color32F;
 
+use super::nuri_scratchpad::{add, advance, focus_id, on_workspaces, output, under, window};
 use super::*;
-
-fn add(id: usize) -> Op {
-    Op::AddWindow {
-        params: TestWindowParams::new(id),
-    }
-}
 
 fn add_floating(id: usize) -> Op {
     let mut params = TestWindowParams::new(id);
     params.is_floating = true;
     Op::AddWindow { params }
-}
-
-fn window(layout: &Layout<TestWindow>, id: usize) -> TestWindow {
-    let (_, win) = layout.windows().find(|(_, win)| win.0.id == id).unwrap();
-    win.clone()
-}
-
-/// The ids of the windows in the workspace lists, sorted.
-fn on_workspaces(layout: &Layout<TestWindow>) -> Vec<usize> {
-    let mut ids: Vec<_> = layout
-        .workspaces()
-        .flat_map(|(_, _, ws)| ws.windows().map(|win| win.0.id))
-        .collect();
-    ids.sort();
-    ids
 }
 
 /// The ids of the pinned windows per output name (`None` without outputs), each layer topmost
@@ -448,26 +428,9 @@ fn an_empty_layer_goes_away_with_its_output() {
 
 // Stage 1: the action and what it does.
 
-fn output(layout: &Layout<TestWindow>, idx: usize) -> Output {
-    let name = format!("output{idx}");
-    layout.outputs().find(|o| o.name() == name).unwrap().clone()
-}
-
-/// The window under a position on output 1. (The test windows have no input region, so
-/// every hit is one that activates.)
-fn under(layout: &Layout<TestWindow>, x: f64, y: f64) -> Option<usize> {
-    let output = output(layout, 1);
-    let (win, _) = layout.window_under(&output, Point::from((x, y)))?;
-    Some(win.0.id)
-}
-
 fn edges(layout: &Layout<TestWindow>, x: f64, y: f64) -> Option<ResizeEdge> {
     let output = output(layout, 1);
     layout.resize_edges_under(&output, Point::from((x, y)))
-}
-
-fn focus_id(layout: &Layout<TestWindow>) -> Option<usize> {
-    layout.focus().map(|win| win.0.id)
 }
 
 /// The output and workspace index of a window in the workspace lists, and whether it floats.
@@ -505,10 +468,6 @@ fn move_to(id: usize, x: f64, y: f64) -> Op {
         y: PositionChange::SetFixed(y),
         animate: false,
     }
-}
-
-fn advance(msec_delta: i32) -> Op {
-    Op::AdvanceAnimations { msec_delta }
 }
 
 fn activated(layout: &Layout<TestWindow>) -> Vec<usize> {
@@ -1463,7 +1422,7 @@ fn workspace_actions_hit_the_real_workspace() {
     let current = layout.nuri_current_workspace().unwrap();
     assert!(current.has_window(&1) && current.has_window(&2) && current.has_window(&3));
     // The workspace the focused window is in (`set-dynamic-cast-window`): the layer.
-    let focused = layout.nuri_active_workspace().unwrap();
+    let focused = layout.nuri_focus_workspace().unwrap();
     assert_eq!(focused.active_window().map(|win| win.0.id), Some(2));
 
     // A new window opens on the workspace and takes the focus from the pinned window.

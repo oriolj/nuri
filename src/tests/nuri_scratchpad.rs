@@ -32,8 +32,8 @@ window-rule {
 }
 "#;
 
-fn fixture() -> (Fixture, ClientId) {
-    let mut f = Fixture::with_config(Config::parse_mem(CONFIG).unwrap());
+pub(super) fn fixture(config: &str) -> (Fixture, ClientId) {
+    let mut f = Fixture::with_config(Config::parse_mem(config).unwrap());
     f.add_output(1, (1920, 1080));
     let id = f.add_client();
     (f, id)
@@ -50,7 +50,7 @@ fn is_scratchpad_shown(f: &mut Fixture) -> bool {
 
 #[test]
 fn rule_opens_in_a_hidden_console_with_its_size() {
-    let (mut f, id) = fixture();
+    let (mut f, id) = fixture(CONFIG);
 
     let window = f.client(id).create_window();
     let surface = window.surface.clone();
@@ -100,7 +100,7 @@ fn rule_opens_in_a_hidden_console_with_its_size() {
 
 #[test]
 fn rule_window_maximized_before_it_maps_fills_the_band() {
-    let (mut f, id) = fixture();
+    let (mut f, id) = fixture(CONFIG);
 
     let window = f.client(id).create_window();
     let surface = window.surface.clone();
@@ -136,7 +136,7 @@ fn rule_window_maximized_before_it_maps_fills_the_band() {
 
 #[test]
 fn rule_window_fullscreened_before_it_maps_keeps_the_band_for_later() {
-    let (mut f, id) = fixture();
+    let (mut f, id) = fixture(CONFIG);
 
     let window = f.client(id).create_window();
     let surface = window.surface.clone();
@@ -166,7 +166,7 @@ fn rule_window_fullscreened_before_it_maps_keeps_the_band_for_later() {
 
 #[test]
 fn toggle_takes_the_keyboard_from_an_on_demand_layer_surface() {
-    let (mut f, id) = fixture();
+    let (mut f, id) = fixture(CONFIG);
 
     // A panel with on-demand keyboard focus that was clicked: it has the keyboard.
     let layer = f.client(id).create_layer(None, Layer::Top, "");
@@ -200,7 +200,7 @@ fn toggle_takes_the_keyboard_from_an_on_demand_layer_surface() {
 // The second review round (2026-12-12).
 
 /// Creates a window, with a title and a parent, and returns it with its first configure.
-fn create_window(
+pub(super) fn create_window(
     f: &mut Fixture,
     id: ClientId,
     title: Option<&str>,
@@ -234,7 +234,7 @@ fn workspace_window_count(f: &mut Fixture) -> usize {
 
 #[test]
 fn a_matching_dialog_of_a_window_in_the_hidden_console_does_not_show_it() {
-    let (mut f, id) = fixture();
+    let (mut f, id) = fixture(CONFIG);
 
     let (parent, parent_toplevel, _) = create_window(&mut f, id, Some("console"), None);
     map(&mut f, id, &parent);
@@ -255,7 +255,7 @@ fn a_matching_dialog_of_a_window_in_the_hidden_console_does_not_show_it() {
 
 #[test]
 fn a_dialog_is_configured_for_where_its_parent_is() {
-    let (mut f, id) = fixture();
+    let (mut f, id) = fixture(CONFIG);
 
     // A parent on the workspace: the dialog opens next to it, whatever the rule says, so its
     // first configure is for the workspace.
@@ -336,7 +336,7 @@ fn pointer_location(f: &mut Fixture) -> Point<f64, smithay::utils::Logical> {
 
 #[test]
 fn moving_a_window_takes_the_keyboard_from_a_panel_only_when_it_shows_the_scratchpad() {
-    let (mut f, id) = fixture();
+    let (mut f, id) = fixture(CONFIG);
 
     let (first, _, _) = create_window(&mut f, id, None, None);
     map(&mut f, id, &first);
@@ -427,7 +427,7 @@ fn moving_a_window_warps_the_pointer_only_when_the_focus_changed() {
 
 #[test]
 fn a_click_on_the_backdrop_focuses_its_output_and_the_layout() {
-    let (mut f, id) = fixture();
+    let (mut f, id) = fixture(CONFIG);
     f.add_output(2, (1920, 1080));
     focused_on_demand_panel(&mut f, id);
 
@@ -455,7 +455,7 @@ fn a_click_on_the_backdrop_focuses_its_output_and_the_layout() {
 #[test]
 fn the_backdrop_covers_the_bottom_and_background_layers() {
     for layer_kind in [Layer::Bottom, Layer::Background] {
-        let (mut f, id) = fixture();
+        let (mut f, id) = fixture(CONFIG);
 
         // A widget on the whole output, under the windows.
         let layer = f.client(id).create_layer(None, layer_kind, "");
@@ -632,7 +632,7 @@ fn an_empty_shown_scratchpad_keeps_the_keyboard_from_the_widgets_under_it() {
         (Layer::Bottom, OnDemand),
     ] {
         let what = format!("{layer_kind:?} {interactivity:?}");
-        let (mut f, id) = fixture();
+        let (mut f, id) = fixture(CONFIG);
 
         // A desktop widget that wants the keyboard, under a focused window.
         let widget = full_layer(&mut f, id, layer_kind, interactivity);
@@ -691,7 +691,7 @@ fn an_empty_shown_scratchpad_keeps_the_keyboard_from_the_widgets_under_it() {
 #[test]
 fn layers_above_the_windows_keep_the_keyboard_over_an_empty_scratchpad() {
     for layer_kind in [Layer::Top, Layer::Overlay] {
-        let (mut f, id) = fixture();
+        let (mut f, id) = fixture(CONFIG);
         full_layer(&mut f, id, layer_kind, KeyboardInteractivity::Exclusive);
         assert_eq!(keyboard(&mut f, id), "layer");
         f.niri().layout.toggle_scratchpad("console");

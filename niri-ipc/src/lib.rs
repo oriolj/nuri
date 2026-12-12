@@ -746,8 +746,7 @@ pub enum Action {
     ToggleWindowPinned {
         /// Id of the window to pin or unpin.
         ///
-        /// If `None`: the pinned window under the pointer is unpinned if there is one,
-        /// otherwise the focused window is pinned.
+        /// If `None`, uses the focused window: pinned if it is not, unpinned if it is.
         #[cfg_attr(feature = "clap", arg(long))]
         id: Option<u64>,
     },

@@ -192,7 +192,7 @@ Fixes:
   inside the animation state, so a still scratchpad cannot hold one;
 - `focus-window-previous` with the workspace scope, `set-dynamic-cast-window` and the Alt-Tab
   workspace scope see the shown scratchpad as the current workspace
-  (`Layout::nuri_active_workspace()`); IPC and accessibility keep reporting the workspace
+  (`Layout::nuri_focus_workspace()`, `nuri_current_workspace()`); IPC and accessibility keep reporting the workspace
   underneath. NIRI_NOTES.md lists every caller and which one it gets;
 - the backdrop is sized from the monitor; only the left and right buttons dismiss on a backdrop
   click (other buttons do nothing and are not consumed: they cannot reach a window below);
@@ -565,10 +565,9 @@ Decisions taken while building the rule:
   monitor). So `open-on-workspace` is ignored for a window that opens pinned and honoured for
   one that opens fullscreen or maximized instead.
 - **The configure knows whether the window will be fullscreen or maximized.** The five
-  nuri lines in `src/handlers/xdg_shell.rs` now call one function per site
-  (`nuri_ws_initial`, `nuri_ws_maximize`, `nuri_ws_unmaximize`, `nuri_ws_fullscreen`,
-  `nuri_ws_unfullscreen`), each of which mirrors what its site is about to do to the pending
-  state; no line was added. This also removed stage 1's known limit for a dialog of a pinned
+  nuri lines in `src/handlers/xdg_shell.rs` now call `nuri_ws_configure(.., normal)`, each
+  saying what its site is about to do to the pending state (two through a wrapper that works
+  it out, `nuri_ws_initial` and `nuri_ws_unmaximize`); no line was added. This also removed stage 1's known limit for a dialog of a pinned
   window that asks for fullscreen or maximize before it maps.
 - **The layers exist before the first window**: with an `open-pinned true` rule in the config
   every monitor gets its (empty) layer at startup, at a reload and when an output is added,
@@ -617,7 +616,7 @@ Decisions taken while building stage 1:
 - Rule for dialogs: a child of a pinned window that opens floating opens pinned, right above its
   parent; one that opens tiled, fullscreen or maximized opens on the active workspace of the
   parent's monitor and the parent stays pinned. The first configure and the map agree for
-  floating and `open-floating false` children (`Layout::nuri_scratch_configure_ws()` and
+  floating and `open-floating false` children (`Layout::nuri_ws_configure()` and
   `Layout::nuri_pinned_add_window()`; client tests
   `a_dialog_of_a_pinned_window_is_configured_for_where_it_opens` and
   `a_dialog_of_a_pinned_window_under_a_shown_scratchpad`). A child that asks for fullscreen or
@@ -627,7 +626,9 @@ Decisions taken while building stage 1:
   the client) unpin it onto the active workspace first; upstream then carries the request out
   there. Six two-line hooks in `src/layout/mod.rs`.
 - A drag keeps the window pinned; the "was pinned" mark lives in fork state (`Pinned::dragged`),
-  not in upstream's `InteractiveMoveData`. A drag does not start in the overview or under a
+  not in upstream's `InteractiveMoveData`. It is recorded when the drag takes the window out
+  of its layer, not at the press (fixed 2026-12-12: `move-window-to-workspace` between the
+  press and the first motion unpinned the window, and the drop pinned it again). A drag does not start in the overview or under a
   shown scratchpad.
 - `move-window-to-monitor` keeps it pinned; `move-window-to-workspace` and
   `move-window-to-scratchpad` unpin.

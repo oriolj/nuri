@@ -153,7 +153,7 @@ fn scratch_window(layout: &Layout<TestWindow>, id: usize) -> Option<TestWindow> 
     ws.windows().find(|win| win.0.id == id).cloned()
 }
 
-fn window(layout: &Layout<TestWindow>, id: usize) -> TestWindow {
+pub(super) fn window(layout: &Layout<TestWindow>, id: usize) -> TestWindow {
     layout
         .windows()
         .find(|(_, win)| win.0.id == id)
@@ -162,7 +162,7 @@ fn window(layout: &Layout<TestWindow>, id: usize) -> TestWindow {
         .clone()
 }
 
-fn add(id: usize) -> Op {
+pub(super) fn add(id: usize) -> Op {
     Op::AddWindow {
         params: TestWindowParams::new(id),
     }
@@ -184,7 +184,7 @@ fn shown_on(output: usize, name: usize) -> Vec<(String, String)> {
     vec![(format!("output{output}"), format!("sp{name}"))]
 }
 
-fn focus_id(layout: &Layout<TestWindow>) -> Option<usize> {
+pub(super) fn focus_id(layout: &Layout<TestWindow>) -> Option<usize> {
     layout.focus().map(|win| win.0.id)
 }
 
@@ -198,7 +198,7 @@ fn sp(name: usize) -> Option<String> {
 }
 
 /// Window ids on the normal workspaces of every monitor.
-fn on_workspaces(layout: &Layout<TestWindow>) -> Vec<usize> {
+pub(super) fn on_workspaces(layout: &Layout<TestWindow>) -> Vec<usize> {
     let mut ids: Vec<_> = layout
         .workspaces()
         .flat_map(|(_, _, ws)| ws.windows().map(|win| win.0.id))
@@ -951,18 +951,18 @@ fn anim(layout: &Layout<TestWindow>, name: usize) -> (bool, bool, f64) {
         .unwrap()
 }
 
-fn output(layout: &Layout<TestWindow>, idx: usize) -> Output {
+pub(super) fn output(layout: &Layout<TestWindow>, idx: usize) -> Output {
     let name = format!("output{idx}");
     layout.outputs().find(|o| o.name() == name).unwrap().clone()
 }
 
-fn under(layout: &Layout<TestWindow>, x: f64, y: f64) -> Option<usize> {
+pub(super) fn under(layout: &Layout<TestWindow>, x: f64, y: f64) -> Option<usize> {
     let output = output(layout, 1);
     let (win, _) = layout.window_under(&output, Point::from((x, y)))?;
     Some(win.0.id)
 }
 
-fn advance(msec_delta: i32) -> Op {
+pub(super) fn advance(msec_delta: i32) -> Op {
     Op::AdvanceAnimations { msec_delta }
 }
 
@@ -1559,7 +1559,7 @@ fn active_workspace_accessors_with_a_shown_scratchpad() {
     let mut layout = one_hidden();
     let output = output(&layout, 1);
     let normal_id = layout.active_workspace().unwrap().id();
-    assert_eq!(layout.nuri_active_workspace().unwrap().id(), normal_id);
+    assert_eq!(layout.nuri_focus_workspace().unwrap().id(), normal_id);
     assert!(!layout
         .monitor_for_output(&output)
         .unwrap()
@@ -1571,7 +1571,7 @@ fn active_workspace_accessors_with_a_shown_scratchpad() {
     assert_eq!(layout.active_workspace().unwrap().id(), normal_id);
     // ...while "the workspace of the focused window" is the scratchpad: focus-window-previous
     // with the workspace scope, set-dynamic-cast-window, and the Alt-Tab workspace scope.
-    let ws = layout.nuri_active_workspace().unwrap();
+    let ws = layout.nuri_focus_workspace().unwrap();
     assert_eq!(ws.id(), sp_id);
     assert!(ws.has_window(&2));
     assert!(!ws.has_window(&1));

@@ -10,6 +10,7 @@ use smithay::utils::Point;
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::client::ClientId;
+use super::nuri_scratchpad::{create_window, fixture};
 use super::*;
 use crate::layout::LayoutElement as _;
 use crate::niri::KeyboardFocus;
@@ -34,33 +35,6 @@ window-rule {
 }
 "#;
 
-fn fixture() -> (Fixture, ClientId) {
-    let mut f = Fixture::with_config(Config::parse_mem(CONFIG).unwrap());
-    f.add_output(1, (1920, 1080));
-    let id = f.add_client();
-    (f, id)
-}
-
-/// Creates a window, with a title and a parent, and returns it with its first configure.
-fn create_window(
-    f: &mut Fixture,
-    id: ClientId,
-    title: Option<&str>,
-    parent: Option<&XdgToplevel>,
-) -> (WlSurface, XdgToplevel, String) {
-    let window = f.client(id).create_window();
-    let surface = window.surface.clone();
-    let toplevel = window.xdg_toplevel.clone();
-    if let Some(title) = title {
-        window.set_title(title);
-    }
-    window.set_parent(parent);
-    window.commit();
-    f.roundtrip(id);
-    let configure = f.client(id).window(&surface).format_recent_configures();
-    (surface, toplevel, configure)
-}
-
 fn map(f: &mut Fixture, id: ClientId, surface: &WlSurface) {
     let window = f.client(id).window(surface);
     window.attach_new_buffer();
@@ -71,11 +45,9 @@ fn map(f: &mut Fixture, id: ClientId, surface: &WlSurface) {
 
 /// A mapped window without a parent, and its niri id.
 fn open(f: &mut Fixture, id: ClientId) -> (WlSurface, XdgToplevel, u64) {
-    let before = window_ids(f);
     let (surface, toplevel, _) = create_window(f, id, None, None);
-    map(f, id, &surface);
-    let new = window_ids(f).into_iter().find(|id| !before.contains(id));
-    (surface, toplevel, new.unwrap())
+    let (new, _) = map_new(f, id, &surface);
+    (surface, toplevel, new)
 }
 
 fn window_ids(f: &mut Fixture) -> Vec<u64> {
@@ -155,7 +127,7 @@ fn the_action_parses_and_converts() {
 
 #[test]
 fn the_bind_toggles_the_focused_window() {
-    let (mut f, id) = fixture();
+    let (mut f, id) = fixture(CONFIG);
     let (_, _, a) = open(&mut f, id);
     let (surface_b, _, b) = open(&mut f, id);
     assert_eq!(keyboard_window(&mut f, id), Some(b));
@@ -230,7 +202,7 @@ fn the_bind_toggles_the_focused_window() {
 
 #[test]
 fn activating_a_pinned_window_on_another_output_focuses_that_output() {
-    let (mut f, id) = fixture();
+    let (mut f, id) = fixture(CONFIG);
     f.add_output(2, (1920, 1080));
     let (_, _, a) = open(&mut f, id);
     f.niri_focus_output(2);
@@ -253,7 +225,7 @@ fn activating_a_pinned_window_on_another_output_focuses_that_output() {
 
 #[test]
 fn a_pinned_window_takes_the_pointer_and_the_keyboard() {
-    let (mut f, id) = fixture();
+    let (mut f, id) = fixture(CONFIG);
     let (_, _, a) = open(&mut f, id);
     let (_, _, b) = open(&mut f, id);
     toggle(&mut f, Some(b));
@@ -308,7 +280,7 @@ fn a_pinned_window_takes_the_pointer_and_the_keyboard() {
 
 #[test]
 fn actions_of_the_input_layer_act_on_the_focused_pinned_window() {
-    let (mut f, id) = fixture();
+    let (mut f, id) = fixture(CONFIG);
     let (surface_a, _, _) = create_window(&mut f, id, Some("faded"), None);
     map(&mut f, id, &surface_a);
     let a = window_ids(&mut f)[0];
@@ -364,7 +336,7 @@ fn actions_of_the_input_layer_act_on_the_focused_pinned_window() {
 fn a_dialog_of_a_pinned_window_under_a_shown_scratchpad() {
     // The console is a band of half the height, so a window configured for it gets other
     // bounds than one configured for the pinned layer.
-    let (mut f, id) = fixture();
+    let (mut f, id) = fixture(CONFIG);
     let (_, parent_toplevel, b) = open(&mut f, id);
     toggle(&mut f, Some(b));
     f.niri().layout.toggle_scratchpad("console");
@@ -408,7 +380,7 @@ fn a_dialog_of_a_pinned_window_under_a_shown_scratchpad() {
 
 #[test]
 fn a_dialog_of_a_pinned_window_is_configured_for_where_it_opens() {
-    let (mut f, id) = fixture();
+    let (mut f, id) = fixture(CONFIG);
     let (_, _, a) = open(&mut f, id);
     let (_, parent_toplevel, b) = open(&mut f, id);
     toggle(&mut f, Some(b));
@@ -468,7 +440,7 @@ fn a_dialog_of_a_pinned_window_is_configured_for_where_it_opens() {
 
 #[test]
 fn a_fullscreen_or_maximize_request_of_the_client_unpins() {
-    let (mut f, id) = fixture();
+    let (mut f, id) = fixture(CONFIG);
     let (_, _, a) = open(&mut f, id);
     let (surface_b, _, b) = open(&mut f, id);
     toggle(&mut f, Some(b));
@@ -500,7 +472,7 @@ fn a_fullscreen_or_maximize_request_of_the_client_unpins() {
 
 #[test]
 fn closing_the_last_pinned_window_leaves_the_layer() {
-    let (mut f, id) = fixture();
+    let (mut f, id) = fixture(CONFIG);
     let (surface, _, a) = open(&mut f, id);
     toggle(&mut f, Some(a));
     assert_eq!(pinned_ids(&mut f), [a]);
@@ -579,13 +551,6 @@ window-rule {
 }
 "#;
 
-fn rule_fixture() -> (Fixture, ClientId) {
-    let mut f = Fixture::with_config(Config::parse_mem(RULE_CONFIG).unwrap());
-    f.add_output(1, (1920, 1080));
-    let id = f.add_client();
-    (f, id)
-}
-
 type Request = fn(&super::client::Window);
 
 /// Creates a window with a title; `before` runs before its initial commit and each of `after`
@@ -651,7 +616,7 @@ fn pinned_on(f: &mut Fixture, n: u8) -> Vec<u64> {
 
 #[test]
 fn the_rule_opens_the_first_window_pinned() {
-    let (mut f, id) = rule_fixture();
+    let (mut f, id) = fixture(RULE_CONFIG);
     let (_, _, a) = open(&mut f, id);
 
     // Sized as a floating window with the rule's default size, with the output as bounds.
@@ -755,7 +720,7 @@ fn the_rule_sizes_the_window_for_where_it_opens() {
     ];
 
     for (name, before, after, expected, opens_pinned) in cases {
-        let (mut f, id) = rule_fixture();
+        let (mut f, id) = fixture(RULE_CONFIG);
         let (_, _, a) = open(&mut f, id);
         f.niri().layout.toggle_scratchpad("console");
         f.niri_complete_animations();
@@ -794,7 +759,7 @@ fn the_rule_sizes_the_window_for_where_it_opens() {
 #[test]
 fn the_rule_and_the_keyboard_focus() {
     // open-focused false: pinned, and the keyboard stays where it was.
-    let (mut f, id) = rule_fixture();
+    let (mut f, id) = fixture(RULE_CONFIG);
     let (_, _, a) = open(&mut f, id);
     let quiet = open_titled(&mut f, id, "quiet");
     assert_eq!(pinned_ids(&mut f), [quiet]);
@@ -814,7 +779,7 @@ fn the_rule_and_the_keyboard_focus() {
 
     // open-focused true under a shown scratchpad: the scratchpad hides, as it does when a
     // window of a workspace is focused.
-    let (mut f, id) = rule_fixture();
+    let (mut f, id) = fixture(RULE_CONFIG);
     let (_, _, _) = open(&mut f, id);
     f.niri().layout.toggle_scratchpad("console");
     f.niri_complete_animations();
@@ -826,7 +791,7 @@ fn the_rule_and_the_keyboard_focus() {
 
 #[test]
 fn the_rule_and_the_other_rules() {
-    let (mut f, id) = rule_fixture();
+    let (mut f, id) = fixture(RULE_CONFIG);
     f.add_output(2, (1280, 720));
     let (_, _, a) = open(&mut f, id);
 
@@ -866,7 +831,8 @@ fn the_rule_and_the_other_rules() {
     assert_eq!(workspace_ids(&mut f), [a, not, parent, child]);
     assert_eq!(pinned_on(&mut f, 1), [named, tiled_pip]);
 
-    // open-on-workspace counts again for a window that opens fullscreen or maximized, so not pinned.
+    // open-on-workspace counts again for a window that opens fullscreen or maximized, so not
+    // pinned.
     // (The named workspace is the one the windows above are on; open from the next one.)
     f.niri().layout.switch_workspace_down();
     let requests: [Request; 2] = [|w| w.set_fullscreen(None), |w| w.set_maximized()];

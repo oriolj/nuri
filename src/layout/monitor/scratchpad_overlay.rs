@@ -56,7 +56,7 @@ use crate::render_helpers::RenderCtx;
 use crate::utils::ResizeEdge;
 
 /// Crop bounds that crop nothing, as for the workspaces when they are not switching.
-fn nuri_no_crop() -> Rectangle<i32, Physical> {
+pub(super) fn nuri_no_crop() -> Rectangle<i32, Physical> {
     Rectangle::new(
         Point::from((-i32::MAX / 2, -i32::MAX / 2)),
         Size::from((i32::MAX, i32::MAX)),
@@ -314,7 +314,7 @@ impl<W: LayoutElement> Monitor<W> {
 
     /// The elements of one scratchpad, relative to its geometry and cropped to `crop`: the same
     /// passes and order as `render_workspaces()`. `loc` is where on the output they are drawn.
-    fn nuri_render_scratchpad_contents<R: NiriRenderer>(
+    pub(super) fn nuri_render_scratchpad_contents<R: NiriRenderer>(
         &self,
         mut ctx: RenderCtx<R>,
         ws: &Workspace<W>,
@@ -616,24 +616,8 @@ impl<W: LayoutElement> Monitor<W> {
                 ws.add_tile_to_column(column_idx, Some(tile_idx), move_.tile, true);
             }
             InsertPosition::Floating => {
-                let mut tile = move_.tile;
-                let pos = tile_render_loc - geo.loc;
-                tile.floating_pos = Some(ws.floating_logical_to_size_frac(pos));
-
-                // Take into account any window resizing that took place during the move.
-                if let Some(size) = tile.window().expected_size() {
-                    tile.floating_window_size = Some(size);
-                }
-
-                ws.add_tile(
-                    tile,
-                    WorkspaceAddWindowTarget::Auto,
-                    ActivateWindow::Yes,
-                    move_.width,
-                    move_.is_full_width,
-                    true,
-                    None,
-                );
+                nuri_drop_floating(ws, move_, tile_render_loc - geo.loc, ActivateWindow::Yes);
+                return None;
             }
         }
 
@@ -643,11 +627,46 @@ impl<W: LayoutElement> Monitor<W> {
             .find(|(tile, _)| tile.window().id() == &win_id)
         {
             tile.animate_move_from(tile_render_loc - (geo.loc + tile_offset));
-            if !matches!(position, InsertPosition::Floating) {
-                tile.set_anim_y_between_workspaces();
-            }
+            tile.set_anim_y_between_workspaces();
         }
 
         None
+    }
+}
+
+/// Drops a dragged window that floats into `ws`, a scratchpad or a pinned layer, at `pos`
+/// within it (the floating space keeps it on screen, and it animates from `pos` if it had to
+/// be moved).
+pub(super) fn nuri_drop_floating<W: LayoutElement>(
+    ws: &mut Workspace<W>,
+    move_: InteractiveMoveData<W>,
+    pos: Point<f64, Logical>,
+    activate: ActivateWindow,
+) {
+    // nuri(scratchpad): mirrors the floating branch of Layout::interactive_move_end()
+    let win_id = move_.tile.window().id().clone();
+    let mut tile = move_.tile;
+    tile.floating_pos = Some(ws.floating_logical_to_size_frac(pos));
+
+    // Take into account any window resizing that took place during the move.
+    if let Some(size) = tile.window().expected_size() {
+        tile.floating_window_size = Some(size);
+    }
+
+    ws.add_tile(
+        tile,
+        WorkspaceAddWindowTarget::Auto,
+        activate,
+        move_.width,
+        move_.is_full_width,
+        true,
+        None,
+    );
+
+    if let Some((tile, tile_offset)) = ws
+        .tiles_with_render_positions_mut(false)
+        .find(|(tile, _)| tile.window().id() == &win_id)
+    {
+        tile.animate_move_from(pos - tile_offset);
     }
 }
