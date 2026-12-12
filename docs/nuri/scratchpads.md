@@ -33,7 +33,7 @@ If the scratchpad is shown on another monitor, it moves to the focused one.
 
 While a scratchpad is shown:
 
-- it has the keyboard focus, and focus and window actions (`focus-column-left`, `close-window`, `fullscreen-window`, …) act on its windows;
+- it has the keyboard focus, and focus and window actions (`focus-column-left`, `close-window`, `fullscreen-window`, …) act on its windows. While it is empty (a console whose terminal is still starting), nothing has the keyboard: not the windows under it, and not a desktop widget on the bottom or background layer either. The bar, the overlay layer and the lock screen keep it when they have it;
 - **a window you open goes into the scratchpad**;
 - you can drag its windows around inside it (`Mod` + drag), and a horizontal touchpad swipe scrolls its columns;
 - the bar and other layer-shell surfaces above windows stay on top of it, as with any workspace. A fullscreen window inside the scratchpad covers the bar. (One with `slide-from-top` is drawn in front of the bar for the moment it slides in or out.)
@@ -54,6 +54,7 @@ Other mouse buttons (middle, side buttons) do nothing on the backdrop.
 Layer-shell surfaces on the bottom or background layer (a wallpaper or desktop widget) are behind the backdrop too and get no input either.
 
 A drag-and-drop (a file, a browser tab, selected text) held still over the backdrop for three quarters of a second hides the scratchpad, on purpose, so that you can drop on a window underneath.
+A drag held at the left or right edge of the screen scrolls the scratchpad's columns instead, as on a workspace; the edges are the screen's, also for a scratchpad with a reduced `width`.
 
 From the moment the scratchpad starts to hide, input goes to the workspace underneath, even while the scratchpad is still fading or sliding out: a click then lands on the workspace's window, never on a scratchpad window.
 While it is still coming in, clicks land on its windows: where they will end up for one that fades in, where they are drawn at that moment for one that slides in.
@@ -143,11 +144,11 @@ scratchpad "term" {
 - `position` says where a band with a reduced `height` sits in the usable height: in the middle (the default, for a modal), at the top (for a drop-down console) or at the bottom. At `height 1` it makes no difference. The band is always centred sideways.
 - `width` sizes the band, the area all the scratchpad's columns share; a column width (`default-column-width`, `set-column-width`) sizes one column as a share of that band. So `width 0.7` with `default-column-width { proportion 0.7; }` gives a window about 49 % of the screen wide, and `proportion 1.0` one that fills the band. The band is where columns are laid out, not a clipping edge: with more columns than fit, the focused one is kept inside the band and its neighbours are drawn, and can be clicked, beside it, as they are beside the [struts](../wiki/Configuration:-Layout.md#struts) of a workspace.
 - `backdrop-color` takes a color like every other color in the config (`"#rrggbbaa"`, a CSS color name, …). Its alpha is how much it covers the workspace underneath: `"#00000026"` barely dims, `"#000000"` hides it, `"transparent"` draws nothing. A transparent backdrop still takes the clicks. While one scratchpad replaces another, the stronger of the two backdrops is drawn.
-- `slide-from-top` shows the scratchpad by sliding it down from above the screen, fully opaque, and hides it by sliding it back up; the backdrop still fades. It is meant for a band at the top, which travels its own height; at another `position` it travels from above the screen to its place, and at full height the whole screen. If a window reaches below the band (a fullscreen window, a tall floating window or dialog), the scratchpad travels far enough to take that window off the screen too. The slide stops when it arrives, without the bounce of a spring animation: a bounce would open a gap above the windows, or bring a hidden console back into view for a moment. While it slides, its windows are drawn in front of the bar (the top layer-shell layer), so the console passes over the bar instead of coming out from under it; the bar's own menus and tooltips, the overlay layer and the lock screen stay in front, and the backdrop stays behind the bar. Once in place it is under the bar again like any window, which only shows where a top-layer surface overlaps the band (a notification, say). During the slide a click on the bar still goes to the bar. `slide-from-top false` turns it off again, for a section that overrides one from an included file.
+- `slide-from-top` shows the scratchpad by sliding it down from above the screen, fully opaque, and hides it by sliding it back up; the backdrop still fades. It is meant for a band at the top, which travels its own height; at another `position` it travels from above the screen to its place, and at full height the whole screen. If a window reaches below the band (a fullscreen window, a tall floating window or dialog), the scratchpad travels far enough to take that window off the screen too. The slide stops when it arrives, without the bounce of a spring animation: a bounce would open a gap above the windows, or bring a hidden console back into view for a moment. While it slides, its windows are drawn in front of the bar (the top layer-shell layer), so the console passes over the bar instead of coming out from under it; the bar's own menus and tooltips, the overlay layer and the lock screen stay in front, and the backdrop stays behind the bar. Once in place it is under the bar again like any window, which only shows where a top-layer surface overlaps the band (a notification, say). During the slide a click on the bar still goes to the bar. What is under the bottom edge of the screen when the scratchpad is in place (the lower part of a window taller than the screen) is not drawn while it slides. Written as `slide-from-top false` it is off, the same as leaving it out.
 - `hide-on-backdrop-click false` keeps the scratchpad shown when you click or tap the backdrop. The click is still swallowed: it never reaches the windows or desktop widgets underneath. Hide it with its bind (or any of the other ways above). A drag-and-drop held over the backdrop still hides it. The option takes `true` or `false`; written without a value it is an error.
 - `spawn-when-empty` runs a command, given like [`spawn-at-startup`](../wiki/Configuration:-Miscellaneous.md#spawn-at-startup) (the program, then its arguments), when `toggle-scratchpad` shows the scratchpad and it has no windows, so that the first press of the key opens the terminal instead of an empty band. The window opens inside the scratchpad because the scratchpad is shown. If you hide the scratchpad again before the window appears, the window opens on the workspace instead, so an [`open-in-scratchpad` rule](#opening-windows-in-a-scratchpad) for it is still recommended: with the rule it always lands in its scratchpad. The command is not run a second time while the first is still starting: not until a window has arrived in the scratchpad, or two seconds have passed. It is not run while a window is being dragged either: a window dragged out of the scratchpad is not in it until it is dropped, and the drop puts it back. Only `toggle-scratchpad` runs it, never a scratchpad that hides or is shown for another reason.
 - `layout` works like the [`layout` section of a named workspace](../wiki/Configuration:-Named-Workspaces.md#layout-config-overrides), with the same exclusions (`empty-workspace-above-first` and `insert-hint` are not allowed).
-- A later section with the same name replaces the earlier one whole, so a config can override a scratchpad of a file it [includes](../wiki/Configuration:-Include.md).
+- A later section with the same name replaces the earlier one whole, so a config can override a scratchpad of a file it [includes](../wiki/Configuration:-Include.md). Nothing of the earlier section is kept: an option the later one leaves out is back at its default, so to turn `slide-from-top` off, leave it out.
 - If you remove a scratchpad's section and reload, the scratchpad stays, with its windows and the default settings.
 
 #### A centred modal
@@ -231,13 +232,22 @@ The other opening properties, such as `default-column-width`, `open-floating` or
 
 If the same window also matches `open-on-workspace` or `open-on-output`, the scratchpad wins.
 A dialog or other child window opens next to its parent, wherever the parent is, as everywhere in niri: the dialogs of a scratchpad window open in the scratchpad without any rule, and a dialog that matches the rule while its parent is on a workspace opens on that workspace.
-The dialog of a window in a hidden scratchpad opens there out of sight and does not show it, even if it asks for the focus: only your own actions show a scratchpad.
+The dialog of a window in a hidden scratchpad opens there out of sight and does not show it, even if it asks for the focus: a window never shows a scratchpad by opening.
+A window that is already open in a hidden scratchpad is another matter: when it asks for the focus with a valid activation token (a terminal that finished a job, a chat app you clicked a notification of), it gets it, as it would on another workspace, and that shows its scratchpad.
 
 ### What scratchpads are not
 
 Scratchpads are not workspaces in the workspace list: they do not appear in `niri msg workspaces`, in bars, in the overview, or in workspace switching by index.
 Their windows are listed by `niri msg windows`, with no workspace.
 Activating one of those windows, for example from Alt-Tab, shows its scratchpad.
+
+### Known limits
+
+- While one scratchpad replaces another, input goes to the incoming one at once: a click lands on its windows (or its backdrop) even where the outgoing one is still drawn on its way out.
+- A scratchpad with `slide-from-top` is drawn in front of the bar while it slides and under it once it is in place, and the change happens on the frame the slide ends. Where a top-layer surface overlaps the band (a notification, say), the two swap order at that moment.
+- A `slide-from-top` scratchpad that is replaced by one that fades in slides out under the bar, not in front of it, so that it does not cover the one coming in. On its way out it is in front of the bar only when the one that replaces it slides too, or when nothing replaces it.
+- While a window is dragged over a monitor, a scratchpad sliding there is drawn under the bar, with the dragged window and the insert hint.
+- During the fade-in a scratchpad is drawn up to 4 % larger than its final size, while clicks already use the final positions.
 
 ### Animation
 

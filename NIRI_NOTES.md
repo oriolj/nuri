@@ -219,7 +219,8 @@ something; correct it when upstream changes. Fork rules and workflow are in [CLA
 - A drag (`InteractiveMoveState`): `Starting` keeps the window in its workspace (and
   `Layout::refresh()` unwraps a lookup of it in the workspace list), `Moving` takes the tile out
   of the layout entirely (`IPC workspace_id: None`) and draws it with
-  `render_interactive_move_for_output()`, above the top layer. The insert hint is computed in
+  `render_interactive_move_for_output()`, right under the top layer (pushed just after it; the
+  first bullet of this section has the order). The insert hint is computed in
   `Layout::update_render_elements()` → `update_insert_hint()`, from `Monitor::insert_position()`,
   whose result both `update_insert_hint()` and `interactive_move_end()` look up with
   `idx_of_ws(id).unwrap()`.
@@ -349,6 +350,18 @@ The second review round (2026-12-12, Codex and Antigravity on the whole branch) 
 | `src/niri.rs`: `contents_under`, the `layer_surface_under` closure (one line where it handles the background and bottom layers) | `Monitor::nuri_scratch_layer_under_backdrop(popup)?`: no background or bottom layer surface under a shown scratchpad (their pop-ups stay) | input |
 | `src/input/mod.rs`: `on_touch_down` and `on_tablet_tool_tip` (the existing hooks, now one line each: the contents are only read) | `Niri::nuri_scratch_backdrop_tap(&under, …)` | input |
 
+The third review round (2026-12-12, two outside reviewers on the slide, the bar and the second
+set of options) added these:
+
+| Function | Hook | Class |
+|---|---|---|
+| `src/niri.rs`: `update_keyboard_focus` (one line before the on-demand lookups of the bottom and background layers, in the branch without a fullscreen window) | `Niri::nuri_scratch_keyboard_focus(mon, &layout_focus)` (`src/input/nuri_scratchpad.rs`): with a scratchpad shown on the focused monitor, the keyboard goes to the layout's focus or to nothing, and never on to the bottom and background layers | input |
+| `monitor.rs`: `update_render_elements` (one line at the top, which shadows `is_active`; the existing hook now passes `nuri_is_active`) | `Scratchpads::split_active()`: the workspaces under a shown scratchpad do not draw as active, and of the scratchpads only the shown one does | overlay |
+
+Fixed in that round in fork code only: the edge scroll of a drag over a narrow scratchpad, the
+slide's crop and hit-test bound, its distance, what is lifted above the top layer, `had_windows`
+at arrival, a toggle back in the same tick, the band's offset at a fractional scale.
+
 Fixed in fork code only, with no new hook: the vertical edge scroll of a drag (below), the dialog
 of a window in a hidden scratchpad, `had_windows`, the move animations of a tile that leaves a
 scratchpad, the fade pass of an empty scratchpad, the pointer click's output focus, and what
@@ -360,8 +373,11 @@ rule produces) and not as the dialog of a window in it (`AddWindowTarget::NextTo
 `ActivateWindow::Yes` (an xdg-activation token, `open-focused true`).
 `nuri_scratch_add_window()` reads the scratchpad's state instead of the target's variant: in a
 shown scratchpad an activated window takes the focus and its monitor, as upstream; in a hidden one
-it only becomes the scratchpad's active window. Only the user's actions show a scratchpad
-(`toggle-scratchpad`, `move-window-to-scratchpad`, activating one of its windows). Until
+it only becomes the scratchpad's active window. What shows a scratchpad: `toggle-scratchpad`,
+`move-window-to-scratchpad`, and activating one of its windows (`Layout::activate_window()`:
+Alt-Tab, `focus-window`, and also **a window already mapped in it that asks for activation with a
+valid xdg-activation token**, `request_activation` in `src/handlers/mod.rs`; that one is not the
+user's own action, and it is what upstream does for a window on another workspace). Until
 2026-12-12 only the `Workspace` target was quiet, so a dialog matching the rule, with its parent in
 the hidden scratchpad and `open-focused true`, showed it.
 
@@ -379,6 +395,19 @@ the overview a drag at the top or bottom edge never scrolled the workspaces, scr
 
 Input on and around the overlay, as built:
 
+- **The keyboard, with a scratchpad shown on the focused monitor**: the layout's focus (the
+  scratchpad's focused window), or nothing while the scratchpad is empty
+  (`KeyboardFocus::Layout { surface: None }`), and never the bottom or background layer
+  (`Niri::nuri_scratch_keyboard_focus()`, 2026-12-12). `State::update_keyboard_focus()` goes
+  down a list: lock screen and built-in UIs, pop-up grabs (overlay, top, bottom, background),
+  exclusive or on-demand focus on the overlay and top layers, on-demand focus on the bottom and
+  background layers, the layout, and last a surface with *exclusive* interactivity on the bottom
+  or background layer ("only when there are no layout windows"). `Layout::focus()` is `None`
+  for an empty shown scratchpad, so before the fix a desktop widget behind the dim got what was
+  typed for a console whose `spawn-when-empty` terminal had not mapped yet. The hook sits before
+  the two lower-layer steps and ends the list there. The other branch (a fullscreen window above
+  the top layer) needs none: with a scratchpad on screen it is taken only for a fullscreen
+  window of the shown scratchpad, which then has the focus.
 - `toggle-scratchpad` clears `Niri::layer_shell_on_demand_focus`, as upstream's focus actions and
   `focus-workspace` do (39 places in `src/input/mod.rs`): a layer-shell surface with on-demand
   keyboard interactivity that was clicked keeps the keyboard ahead of the layout in
@@ -424,9 +453,39 @@ Not hooked, accepted: `Monitor::workspace_under()` (layer positions, overview ta
 `Monitor::insert_position()` keep returning normal workspaces (the edge scroll of a drag, a
 caller of `workspace_under()`, and the layout override of a dragged tile, a caller of
 `insert_position()`, are hooked, see the tables above); bottom and background layer
-pop-ups are drawn above the overlay (they are pushed before `render_workspaces()`); the workspace
-underneath still gets `is_active` for its focus ring colour (`Monitor::update_render_elements`
-passes it to every workspace), so its ring may show as active under the dim.
+pop-ups are drawn above the overlay (they are pushed before `render_workspaces()`).
+
+**One active focus ring** (2026-12-12; an accepted limit before): `is_active` in
+`Monitor::update_render_elements()` only picks colors (focus ring, border, shadow), and upstream
+passes the monitor's to every workspace. With a scratchpad shown, the workspace underneath and
+the scratchpad both drew their focused window as active, and so did a scratchpad on its way out.
+`Scratchpads::split_active()` now gives it to the workspaces only when no scratchpad is shown,
+and `Scratchpads::update_render_elements()` only to the shown scratchpad. Which window is
+*activated* for its client is `Workspace::refresh(is_active, is_focused)`, untouched: the
+workspace under a shown scratchpad was already refreshed as not focused. The ring's state is not
+readable in the layout tests (private to `focus_ring.rs`); only `split_active()` is tested.
+
+**Arrival is recorded at insertion** (2026-12-12): `Scratchpad::window_arrived()` sets
+`had_windows` and clears the pending spawn in the three places a window enters a scratchpad
+(`nuri_scratch_add_window()`, `move_window_to_scratchpad()`, the drop in
+`nuri_scratch_interactive_move_end()`). The refresh alone sampled the occupancy, so a window
+that was added to an empty shown scratchpad and removed before the next refresh left it shown
+and empty, with the spawn still marked as on its way. The refresh still skips the check while a
+window is dragged.
+
+**The edge scroll of a drag uses the output's edges** (2026-12-12).
+`Workspace::dnd_scroll_gesture_scroll()` clamps the position to the workspace's working area and
+measures the trigger strips from its edges; upstream passes it the output position because a
+workspace spans the monitor. For the band of a narrow scratchpad that made the whole backdrop
+beside the band "at the edge": full-speed scroll, `scrolled` true on every frame, and upstream
+starts no drag-and-drop hold while it scrolls, so the 750 ms hold over the margin never hid the
+scratchpad. `dnd_scroll_x()` (fork) maps the pointer: within `trigger-width` of the output's
+left or right edge, to the same share of the workspace's own strip (it shortens the strip to
+half the area's width); anywhere else, to the middle of the area, which requests no scroll and
+resets the gesture's delay. The hook still returns true, so the workspace underneath never
+scrolls. One difference from a workspace: with a side bar that has an exclusive zone, a
+workspace's strip starts at the bar's inner edge (its working area), a scratchpad's at the
+screen's edge, under the bar.
 
 Drag-and-drop over a shown scratchpad (`Layout::advance_animations()`, fixed 2026-12-11 after a
 review found the crash): a drag held still over a scratchpad window does nothing (no
@@ -472,7 +531,13 @@ Learned building the reduced-height scratchpad (the console), 2026-12-11:
   (`nuri_band`: width, height and position; the whole area for every normal workspace, where it
   returns the area untouched), rounded to physical pixels, and since 2026-12-12 places it by the
   position (centre, top, bottom: `loc.y` moves) and narrows the width the same way, centred
-  (`loc.x` moves); sizes and offsets are whole physical pixels. Setting the band calls
+  (`loc.x` moves); sizes and offsets are whole physical pixels. **Offsets are rounded down**
+  (2026-12-12): the output's working area is whole *logical* pixels, so at a fractional scale
+  it need not be whole physical ones (1123 logical at 1.25 is 1403.75), and a rounded size plus
+  a rounded offset could reach past it (702 + 702 for the bottom half). The floor takes a
+  millionth of a pixel of float noise as the pixel (`1544. / 2.` pixels came out as 771.99…
+  at scale 1.2, which gave margins of 771 and 773), and never returns more than its input.
+  Setting the band calls
   `update_output_size()` itself, once. The constructors are not hooked:
   a scratchpad is created at full height and resized when its config is applied.
 - `Workspace::verify_invariants()` compares `working_area` with the spaces' areas, **not** with
@@ -529,7 +594,15 @@ Learned building the reduced-height scratchpad (the console), 2026-12-11:
 - The slide's distance is what hides the scratchpad above the screen
   (`Scratchpad::slide_distance()`): the output's height at full height; with a reduced `height`
   the bottom edge of the working area, or the lowest window bottom when a window reaches below
-  it (fullscreen, a tall floating window or dialog), at most the output's height. **The band is
+  it (fullscreen, a tall floating window or dialog), at most the output's height. A window's
+  bottom includes what its tile draws under its rectangle (`tile_overhang_below()`, 2026-12-12):
+  the focus ring's width, or the shadow's reach as `Shadow::update_render_elements()` sizes it
+  (offset.y + spread + three sigma of the softness: 55 px with the default shadow), whichever is
+  more; before, a strip of shadow hung over the bar at the first frame and popped. It is an
+  upper bound from the settings (the workspace's shadow merged with the window's rule; a
+  fullscreen tile draws neither). Tiles with no part inside the output's width do not count: a
+  fullscreen window in a column scrolled out of view made the console travel the whole
+  screen. **The band is
   a layout constraint, not a paint boundary**: nothing clips the scratchpad to it, so the
   distance must come from what is drawn. It is measured when the animation starts and kept in
   `ShowAnim` (a window resizing under the slide would otherwise move the whole console), and a
@@ -553,8 +626,17 @@ Learned building the reduced-height scratchpad (the console), 2026-12-11:
   the scratchpad. The fade is clamped too since 2026-12-12 (it used `value()` and `is_done()`
   before, so an underdamped spring made the alpha and the backdrop bounce); with the default,
   critically damped spring nothing changes.
+- **The slide never shows what is below the output when the scratchpad is in place**
+  (2026-12-12). The distance is capped at the output's height, so a window taller than the
+  output (a floating window 2000 px high) would have its lower part on screen at progress 0 and
+  lose it abruptly at the end of the hide. `Monitor::nuri_scratch_slide_crop()` bounds the rows
+  drawn to those on the output now (from `-offset`) and in place (up to the output's height),
+  which is nothing at an offset of the whole height (the pass is skipped), and
+  `nuri_scratch_hit()` rejects a position that falls on a row below the output's height, so
+  the render and the hit-test agree. Both are pure functions of the offset; the tests read them
+  (`the_slide_never_draws_what_is_below_the_output_in_place`).
 - **Hit-testing follows the slide while it comes in**, the rest does not.
-  `Monitor::nuri_scratch_hit_geo()` moves the geometry by the same rounded offset as the
+  `Monitor::nuri_scratch_hit()` moves the geometry by the same rounded offset as the
   render for `window_under`, the resize edges and the backdrop test (one function, so the three
   agree): a click lands on what is under the pointer, and above or below the sliding console
   it is a backdrop click. `nuri_scratch_geo()` stays the final place for the insert hint, a
@@ -569,12 +651,29 @@ Learned building the reduced-height scratchpad (the console), 2026-12-11:
   frame with the same predicate: by `nuri_render_sliding()` (the hook in `render_inner()`) for
   those above the top layer, and by `nuri_render_scratchpads()` (the hook in
   `render_workspaces()`) for the rest, followed by the backdrop, which therefore stays under the
-  bar. Each scratchpad on screen is drawn by exactly one of the two. The predicate is
-  `ShowStyle::Slide`, the same "is sliding" that selects the offset and the crop, so the
-  order changes on the frame the animation is dropped, when the console is in its band and no
-  longer overlaps the bar. Not lifted with it: a window being dragged (it stays where upstream
-  draws it, under the top layer, hence under the console for the length of the slide) and the
-  insert hint between workspaces.
+  bar. Each scratchpad on screen is drawn by exactly one of the two. The predicate
+  (`nuri_scratch_is_above_top_layer()`) starts from `ShowStyle::Slide`, the same "is sliding"
+  that selects the offset and the crop, so the order changes on the frame the animation is
+  dropped, when the console is in its band and no longer overlaps the bar. Since the third
+  review (2026-12-12) it has two more conditions. **A scratchpad on its way out is lifted only
+  with the shown one** (when the shown one slides too, or none is shown): a console sliding out
+  in front of the bar covered the fading scratchpad that replaced it, which is drawn under the
+  bar and is the topmost of the two. **Nothing is lifted while the monitor has an insert hint**
+  (`Monitor::insert_hint`, set by `Layout::update_insert_hint()` at every
+  `update_render_elements()` while a window is dragged over that monitor, so it is current at
+  render time): the dragged window is drawn right under the top layer, and the scratchpad's
+  render pass draws the insert hint, which in the lifted pass landed above the dragged window
+  and the bar.
+- **Known limits of the order, accepted**: the console changes from above the bar to below it on
+  the frame the slide ends, so a top-layer surface that overlaps the band (a notification)
+  swaps order with it at that moment; while one scratchpad replaces another, input goes to the
+  incoming one at once (the logical state), even where the outgoing one is still drawn; the
+  scratchpad drops under the bar on the frame a drag starts over a sliding console.
+- **Decided against** (2026-12-12): sliding out from *under* the bar instead of over it (Oriol
+  asked for over); and keeping a tile's own offscreen presentation data when a window opens
+  during the fade (the fade's offscreen pass sets `OffscreenData` on every window of the
+  scratchpad, replacing what the tile's own open animation set for that frame; keeping both
+  needs a change to that upstream type, which holds one offscreen per window).
 - **At each upstream sync, compare the layer order in `Niri::render_inner()`** around the hook
   (the top layer's pop-ups, then its surfaces, in the branch without a fullscreen window; the
   early returns of the lock screen and the screenshot UI above it). If upstream puts something
@@ -589,6 +688,12 @@ Learned building the reduced-height scratchpad (the console), 2026-12-11:
   reload that flips the flag in the middle of an animation switches style at the same progress
   (a visible jump, once). It is read from the scratchpad's section (`Scratchpad::config`), which
   `apply_config()` replaces whole, so a removed section resets it.
+- **No animation from a value to itself** (2026-12-12): `set_shown()` drops the animation when
+  the progress is already at the new target (a second toggle in the same tick). A spring from
+  x to x is done at once, but an easing `scratchpad-open-close` lasts its whole duration: the
+  scratchpad kept redraws going, pointer focus frozen (`are_transitions_ongoing()`) and a still
+  console lifted in front of the bar.
+- `show_scale()` clamps the progress at both ends, like the alpha and the slide's offset.
 - The timing is `animations.scratchpad_open_close` (2026-12-12; `workspace-switch` before, and
   the same default values). **A new animation entry does not need upstream's private
   `Animation::decode_node`**: the fork's type decodes by calling the public
@@ -641,6 +746,9 @@ our hooks are on, so no conflict shows the copy is stale. Each copy is marked in
 | `Monitor::nuri_scratch_drop` (same file) | the drop in `Layout::interactive_move_end` (insert position, floating position, the move animation) |
 | `Niri::nuri_scratch_backdrop_press` (`src/input/nuri_scratchpad.rs`) | the guards of `Niri::window_under` (dialogs, lock, layers above the layout) |
 | `Niri::nuri_scratch_backdrop_click` (same file) | what `State::on_pointer_button` does for a press that hits no window (`focus_output`, the on-demand layer-shell focus) |
+| `dnd_scroll_x` (`src/layout/scratchpad.rs`) | the strip arithmetic of `Workspace::dnd_scroll_gesture_scroll` (the position relative to the working area, clamped; the trigger width shortened to half the area) |
+| `Scratchpad::tile_overhang_below` (same file) | the shadow's extent in `Shadow::update_render_elements` (`src/layout/shadow.rs`) and the focus ring around the tile in `Tile::update_render_elements` |
+| `Niri::nuri_scratch_keyboard_focus` (`src/input/nuri_scratchpad.rs`) | no copy, but it depends on the order of the fallbacks in `State::update_keyboard_focus` (`src/niri.rs`): compare the lines around the hook |
 | `Layout::nuri_scratch_configure_ws` (`src/layout/scratchpad.rs`) | the target choice at map in `src/handlers/compositor.rs` (the parent filter on the configured output, and the parent before a rule's workspace) |
 | `apply_in_scratchpad` (`src/layout/tests/nuri_scratchpad.rs`) | the window searches of `Op::apply` for `AddWindowNextTo`, `AddWindowToNamedWorkspace`, `SetParent`, `Communicate` |
 
@@ -682,7 +790,8 @@ window rule). After the second review round (2026-12-12): 53 in `src/layout/mod.
 `src/ipc/server.rs` and `src/window/mod.rs`. The slide in front of the bar (2026-12-12) made it
 2 in `src/niri.rs`; the `scratchpad-open-close` animation added 4 in
 `niri-config/src/animations.rs`; `width`, `position`, `backdrop-color`, `hide-on-backdrop-click`
-and `spawn-when-empty` added none.
+and `spawn-when-empty` added none. The third review round (2026-12-12) made it 3 in
+`src/niri.rs` and 24 in `monitor.rs`; the others are unchanged.
 
 The config section and the window rule added nothing to the mirrored-code table: the reduced
 height is a hook where upstream computes the working area, the layout override reuses

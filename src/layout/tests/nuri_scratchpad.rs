@@ -2875,7 +2875,8 @@ fn the_slide_covers_a_window_that_reaches_below_the_band() {
     let bottom = pos.y + tile.tile_size().h;
     assert!(360. < bottom && bottom < 720., "{bottom}");
     check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1)]);
-    assert_eq!(transform(&layout), slid(-bottom));
+    // With the focus ring under it (4 px by default).
+    assert_eq!(transform(&layout), slid(-(bottom + 4.)));
 
     // One that reaches below the screen: no further than the output's height.
     check_ops_on_layout(
@@ -3446,10 +3447,11 @@ fn only_the_sliding_one_of_two_scratchpads_is_above_the_top_layer() {
     check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1), advance(10_000)]);
     assert_eq!(above_top_layer(&layout), [false]);
 
-    // sp2 replaces it: sp2 (shown, first) fades in under the bar, sp1 slides out over it.
+    // sp2 replaces it: sp2 (shown, first) fades in under the bar, and sp1 slides out under
+    // the bar too, or it would cover the one coming in.
     check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(2), advance(50)]);
     assert_eq!(shown(&layout), shown_on(1, 2));
-    assert_eq!(above_top_layer(&layout), [false, true]);
+    assert_eq!(above_top_layer(&layout), [false, false]);
     check_ops_on_layout(&mut layout, [advance(10_000)]);
     assert_eq!(above_top_layer(&layout), [false]);
 
@@ -3871,9 +3873,9 @@ fn a_window_moved_into_a_hidden_console_slides_in_from_off_the_screen() {
     let ws = sp_ws(&layout, "sp1");
     let (tile, pos, _) = ws.tiles_with_render_positions().next().unwrap();
     let bottom = pos.y + tile.tile_size().h;
-    assert!(360. < bottom && bottom <= 720., "{bottom}");
-    // The slide starts with that window off the screen too.
-    assert_eq!(transform(&layout), slid(-bottom));
+    assert!(360. < bottom && bottom <= 716., "{bottom}");
+    // The slide starts with that window off the screen too, with the focus ring under it.
+    assert_eq!(transform(&layout), slid(-(bottom + 4.)));
 
     // A window moved into a console that is still on screen (on its way out here) turns it back
     // from where it is: what is on screen does not jump.
@@ -3894,4 +3896,606 @@ fn a_window_moved_into_a_hidden_console_slides_in_from_off_the_screen() {
     assert_eq!(shown(&layout), shown_on(1, 1));
     assert_eq!(in_scratch(&layout, 1), sp(1));
     assert_eq!(transform(&layout).offset_y, at);
+}
+
+// The third review round (2026-12-12).
+
+#[test]
+fn show_scale_is_clamped_at_both_ends() {
+    use approx::assert_abs_diff_eq;
+
+    use crate::layout::scratchpad::show_scale;
+
+    // A progress below 0 never zooms further out than the start of the animation.
+    assert_abs_diff_eq!(show_scale(-0.1), 1.04, epsilon = 1e-9);
+    assert_abs_diff_eq!(show_scale(-5.), 1.04, epsilon = 1e-9);
+    assert_eq!(show_scale(1.1), 1.);
+}
+
+#[test]
+fn two_toggles_in_the_same_tick_leave_no_animation() {
+    // An easing animation from 0 to 0 would otherwise last its whole duration doing nothing.
+    let mut options = Options::default();
+    options.animations.scratchpad_open_close.0.kind =
+        niri_config::animations::Kind::Easing(niri_config::animations::EasingParams {
+            duration_ms: 1000,
+            curve: niri_config::animations::Curve::EaseOutCubic,
+        });
+    for slide in [false, true] {
+        let mut layout = check_ops_with_options(
+            options.clone(),
+            [
+                Op::AddOutput(1),
+                add(1),
+                add(2),
+                to_scratch(Some(2), 1, false),
+                Op::CompleteAnimations,
+            ],
+        );
+        reload_with(&mut layout, 1, sliding(0.5, slide));
+        check_ops_on_layout(&mut layout, [Op::Communicate(2), Op::CompleteAnimations]);
+        let animating = |layout: &Layout<TestWindow>| {
+            let mon = layout.monitors().next().unwrap();
+            mon.nuri_scratchpads.are_animations_ongoing()
+                || mon.nuri_scratchpads.are_transitions_ongoing()
+        };
+        assert!(!animating(&layout));
+
+        // Shown and hidden again before any time passed: it never left progress 0.
+        check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1), Op::ToggleScratchpad(1)]);
+        assert_eq!(anim(&layout, 1), (false, false, 0.));
+        assert_eq!(transforms(&layout), []);
+        assert!(above_top_layer(&layout).is_empty());
+        assert!(!animating(&layout));
+
+        // The same at the other end: hidden and shown again while it is in place.
+        check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1), advance(10_000)]);
+        assert_eq!(anim(&layout, 1), (true, false, 1.));
+        check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1), Op::ToggleScratchpad(1)]);
+        assert_eq!(anim(&layout, 1), (true, false, 1.));
+        assert_eq!(transform(&layout), IN_PLACE);
+        assert_eq!(above_top_layer(&layout), [false]);
+        assert!(!animating(&layout));
+
+        // A real reversal in the middle still animates.
+        check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1), advance(100)]);
+        let (_, _, progress) = anim(&layout, 1);
+        assert!(0. < progress && progress < 1., "{progress}");
+        check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1)]);
+        assert_eq!(anim(&layout, 1), (true, true, progress));
+    }
+}
+
+#[test]
+fn the_band_never_leaves_the_area_at_a_fractional_scale() {
+    use ScratchpadPosition::{Bottom, Center, Top};
+
+    let mut layout = one_hidden();
+    // Areas whose sizes are not whole physical pixels at these scales, as an output of an odd
+    // size gives them, at an offset as beside a bar.
+    let areas = [
+        area(0., 0., 1707., 1123.),
+        area(0., 30., 1365., 737.),
+        area(40., 0., 1023., 767.),
+        area(0., 0., 1280., 720.),
+        area(0., 0., 1920., 1080.),
+        area(0., 40., 2560., 1400.),
+        area(0., 0., 1500., 1000.),
+    ];
+    // Float noise only: a millionth of a pixel is not a pixel.
+    let eps = 1e-9;
+    let is_whole = |px: f64| (px - px.round()).abs() < 1e-6;
+    for share in [0.5, 0.33, 0.7, 0.999, 0.001, 0.25, 0.6, 0.9] {
+        for position in [Top, Center, Bottom] {
+            reload_with(&mut layout, 1, band(share, share, position));
+            let ws = sp_ws(&layout, "sp1");
+            for scale in [1., 1.1, 1.2, 1.25, 1.5, 1.75, 2.] {
+                for parent in areas {
+                    let band = ws.nuri_working_area(parent, scale);
+                    let what = format!("{share} {position:?} {scale} {parent:?}: {band:?}");
+                    assert!(band.loc.x >= parent.loc.x, "{what}");
+                    assert!(band.loc.y >= parent.loc.y, "{what}");
+                    let right = band.loc.x + band.size.w;
+                    let bottom = band.loc.y + band.size.h;
+                    let parent_bottom = parent.loc.y + parent.size.h;
+                    assert!(right <= parent.loc.x + parent.size.w + eps, "{what}");
+                    assert!(bottom <= parent_bottom + eps, "{what}");
+                    assert!(band.size.w > 0. && band.size.h > 0., "{what}");
+                    // Offsets within the area are whole physical pixels.
+                    for offset in [band.loc.x - parent.loc.x, band.loc.y - parent.loc.y] {
+                        assert!(is_whole(offset * scale), "{what}");
+                    }
+                    // Rounding down must not open a gap: on an area of whole physical pixels,
+                    // a band at the bottom ends at the area's bottom edge, and a centred one
+                    // has the odd pixel below it or beside it, never two.
+                    if position == Bottom && is_whole(parent.size.h * scale) {
+                        assert!((bottom - parent_bottom).abs() < eps, "{what}");
+                    }
+                    if is_whole(parent.size.w * scale) {
+                        let left = (band.loc.x - parent.loc.x) * scale;
+                        let right = (parent.loc.x + parent.size.w - right) * scale;
+                        assert!((-1e-6..1.5).contains(&(right - left)), "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    // The case from the review: scale 1.25, 1123 high, the bottom half.
+    reload_with(&mut layout, 1, band(1., 0.5, Bottom));
+    let ws = sp_ws(&layout, "sp1");
+    let band = ws.nuri_working_area(area(0., 0., 1707., 1123.), 1.25);
+    // 1403.75 physical pixels: 702 for the band, which starts at 701, not at 702.
+    assert_eq!(band, area(0., 701. / 1.25, 1707., 702. / 1.25));
+}
+
+#[test]
+fn a_window_that_comes_and_goes_between_two_refreshes_hides_the_empty_scratchpad() {
+    let config = parse(r#"scratchpad "sp1" { spawn-when-empty "foot"; }"#);
+    let mut layout = Layout::<TestWindow>::new(Clock::with_time(Duration::ZERO), &config);
+    check_ops_on_layout(&mut layout, [Op::AddOutput(1), add(1)]);
+
+    // Shown empty, with its command on its way.
+    assert!(layout.nuri_scratch_toggle("sp1").is_some());
+    check_ops_on_layout(&mut layout, [Op::Refresh { is_active: true }]);
+    assert_eq!(shown(&layout), shown_on(1, 1));
+
+    // The window opens in it and is closed before the next refresh.
+    check_ops_on_layout(&mut layout, [add(2)]);
+    assert_eq!(in_scratch(&layout, 2), sp(1));
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(2), Op::Refresh { is_active: true }]);
+    // The scratchpad saw it arrive: left empty, it hides like any other.
+    assert_eq!(shown(&layout), []);
+    // And its command is no longer on its way: the next show runs it again at once.
+    assert!(layout.nuri_scratch_toggle("sp1").is_some());
+
+    // The same for a window moved in and out again, by id, without a refresh in between.
+    check_ops_on_layout(&mut layout, [Op::Refresh { is_active: true }]);
+    assert_eq!(shown(&layout), shown_on(1, 1));
+    check_ops_on_layout(
+        &mut layout,
+        [
+            to_scratch(Some(1), 1, false),
+            to_scratch(Some(1), 1, false),
+            Op::Refresh { is_active: true },
+        ],
+    );
+    assert_eq!(on_workspaces(&layout), [1]);
+    assert_eq!(shown(&layout), []);
+    layout.verify_invariants();
+}
+
+#[test]
+fn a_dropped_window_counts_as_arrived() {
+    // A window of the workspace is being dragged when an empty scratchpad is shown; the drop
+    // puts it into the scratchpad, and it is closed before the next refresh.
+    let mut layout = check_ops([Op::AddOutput(1), add(1), Op::Communicate(1)]);
+    check_ops_on_layout(&mut layout, drag(1, (100., 100.), (900., 400.)));
+    assert!(matches!(
+        layout.interactive_move,
+        Some(InteractiveMoveState::Moving(_))
+    ));
+    check_ops_on_layout(
+        &mut layout,
+        [Op::ToggleScratchpad(1), Op::Refresh { is_active: true }],
+    );
+    assert_eq!(shown(&layout), shown_on(1, 1));
+    assert!(sp_ws(&layout, "sp1").windows().next().is_none());
+
+    check_ops_on_layout(&mut layout, [Op::InteractiveMoveEnd { window: 1 }]);
+    assert_eq!(in_scratch(&layout, 1), sp(1));
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(1), Op::Refresh { is_active: true }]);
+    assert_eq!(shown(&layout), []);
+}
+
+/// sp1 over the middle half of the width (320 to 960), shown, with or without
+/// `hide-on-backdrop-click`.
+fn narrow_shown(hide_on_backdrop_click: bool) -> Layout<TestWindow> {
+    let mut layout = one_hidden_full_width();
+    reload_with(&mut layout, 1, |config| {
+        band(0.5, 1., ScratchpadPosition::Top)(config);
+        config.hide_on_backdrop_click = Some(hide_on_backdrop_click);
+    });
+    show_sp1(&mut layout);
+    layout
+}
+
+#[test]
+fn a_dnd_hold_in_the_margins_of_a_narrow_scratchpad_hides() {
+    for hide_on_backdrop_click in [true, false] {
+        // Left and right of the band, and far from the screen's edges.
+        for x in [100., 250., 1030., 1180.] {
+            let mut layout = narrow_shown(hide_on_backdrop_click);
+            assert_eq!(under(&layout, x, 300.), None);
+
+            // The refresh starts the edge-scroll gesture of the drag, as in the compositor.
+            check_ops_on_layout(
+                &mut layout,
+                [
+                    Op::DndUpdate {
+                        output_idx: 1,
+                        px: x,
+                        py: 300.,
+                    },
+                    Op::Refresh { is_active: true },
+                    advance(300),
+                    Op::Refresh { is_active: true },
+                    advance(300),
+                    Op::Refresh { is_active: true },
+                ],
+            );
+            // Not yet: the hold takes three quarters of a second from the first frame.
+            assert_eq!(shown(&layout), shown_on(1, 1), "{x}");
+            check_ops_on_layout(
+                &mut layout,
+                [
+                    advance(300),
+                    Op::Refresh { is_active: true },
+                    advance(300),
+                    Op::Refresh { is_active: true },
+                ],
+            );
+            assert_eq!(shown(&layout), [], "{x} {hide_on_backdrop_click}");
+            assert_eq!(under(&layout, x, 300.), Some(1));
+            check_ops_on_layout(&mut layout, [Op::DndEnd]);
+        }
+    }
+}
+
+#[test]
+fn only_the_edges_of_the_screen_scroll_a_narrow_scratchpad() {
+    let scratch_pos = |layout: &Layout<TestWindow>| sp_ws(layout, "sp1").scrolling().view_pos();
+    let under_pos = |layout: &Layout<TestWindow>| {
+        let mon = layout.monitors().next().unwrap();
+        mon.active_workspace_ref().scrolling().view_pos()
+    };
+    let setup = || {
+        // More columns than fit, on the workspace and in the band, so that both can scroll.
+        let mut layout = one_hidden();
+        check_ops_on_layout(
+            &mut layout,
+            [add(3), add(4), Op::FocusColumnFirst, Op::CompleteAnimations],
+        );
+        reload_with(&mut layout, 1, band(0.5, 1., ScratchpadPosition::Top));
+        show_sp1(&mut layout);
+        check_ops_on_layout(
+            &mut layout,
+            [add(5), add(6), add(7), Op::FocusColumnFirst, Op::CompleteAnimations],
+        );
+        layout
+    };
+    let hold = |layout: &mut Layout<TestWindow>| {
+        for _ in 0..5 {
+            check_ops_on_layout(layout, [advance(500), Op::Refresh { is_active: true }]);
+        }
+    };
+
+    // A window dragged into the margin beside the band, away from the screen's edge: no scroll.
+    for x in [1100., 200.] {
+        let mut layout = setup();
+        let (under_before, before) = (under_pos(&layout), scratch_pos(&layout));
+        let id = under(&layout, 400., 300.).unwrap();
+        check_ops_on_layout(&mut layout, drag(id, (400., 300.), (x, 300.)));
+        hold(&mut layout);
+        assert_eq!(scratch_pos(&layout), before, "{x}");
+        assert_eq!(under_pos(&layout), under_before);
+    }
+
+    // At the screen's right edge it scrolls the scratchpad, and only it.
+    let mut layout = setup();
+    let (under_before, before) = (under_pos(&layout), scratch_pos(&layout));
+    let id = under(&layout, 400., 300.).unwrap();
+    check_ops_on_layout(&mut layout, drag(id, (400., 300.), (1275., 300.)));
+    hold(&mut layout);
+    assert!(scratch_pos(&layout) > before);
+    assert_eq!(under_pos(&layout), under_before);
+
+    // And at the left edge, back.
+    let scrolled = scratch_pos(&layout);
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::InteractiveMoveUpdate {
+                window: id,
+                dx: -1270.,
+                dy: 0.,
+                output_idx: 1,
+                px: 5.,
+                py: 300.,
+            },
+            Op::Refresh { is_active: true },
+        ],
+    );
+    hold(&mut layout);
+    assert!(scratch_pos(&layout) < scrolled);
+    assert_eq!(under_pos(&layout), under_before);
+}
+
+/// A console over the top half that slides, with window 2 floating in it, 2000 px high: taller
+/// than the output. Hidden.
+fn console_with_a_tall_window() -> Layout<TestWindow> {
+    let mut layout = one_hidden_full_width();
+    reload_with(&mut layout, 1, sliding(0.5, true));
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::ToggleScratchpad(1),
+            Op::ToggleWindowFloating { id: Some(2) },
+            Op::SetWindowHeight {
+                id: Some(2),
+                change: SizeChange::SetFixed(2000),
+            },
+            Op::Communicate(2),
+            Op::CompleteAnimations,
+            Op::Refresh { is_active: true },
+            Op::ToggleScratchpad(1),
+            Op::CompleteAnimations,
+        ],
+    );
+    assert_eq!(shown(&layout), []);
+    layout
+}
+
+#[test]
+fn a_window_taller_than_the_output_is_not_hit_below_the_screen_while_it_slides() {
+    let mut layout = console_with_a_tall_window();
+    let [(2, tile)] = sp1_tiles(&layout)[..] else {
+        panic!("{:?}", sp1_tiles(&layout));
+    };
+    assert!(tile.loc.y < 360. && tile.loc.y + tile.size.h > 720., "{tile:?}");
+    let x = tile.loc.x + tile.size.w / 2.;
+    let output = output(&layout, 1);
+    let backdrop = |layout: &Layout<TestWindow>, y: f64| {
+        let mon = layout.monitor_for_output(&output).unwrap();
+        mon.nuri_scratch_is_backdrop_under(Point::from((x, y)))
+    };
+
+    // At the first frame it is a whole screen above its place, and what was below the screen
+    // must not be on it: nothing of the window is hit.
+    check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1)]);
+    assert_eq!(transform(&layout), slid(-720.));
+    for y in [0., 1., 100., 360., 500., 719.] {
+        assert_eq!(under(&layout, x, y), None, "{y}");
+        assert!(backdrop(&layout, y), "{y}");
+        assert!(layout.resize_edges_under(&output, Point::from((x, y))).is_none());
+    }
+
+    // In the middle: the window ends where the output's bottom edge has come down to.
+    check_ops_on_layout(&mut layout, [advance(50)]);
+    let offset = transform(&layout).offset_y;
+    assert!(-700. < offset && offset < -20., "{offset}");
+    let edge = 720. + offset;
+    assert_eq!(under(&layout, x, edge - 2.), Some(2));
+    assert!(!backdrop(&layout, edge - 2.));
+    assert_eq!(under(&layout, x, edge + 2.), None);
+    assert!(backdrop(&layout, edge + 2.));
+
+    // In place: down to the bottom of the screen.
+    check_ops_on_layout(&mut layout, [advance(10_000)]);
+    assert_eq!(under(&layout, x, 719.), Some(2));
+}
+
+#[test]
+fn the_slide_never_draws_what_is_below_the_output_in_place() {
+    // The rows of the scratchpad that are drawn (top, bottom), relative to its geometry.
+    let rows = |layout: &Layout<TestWindow>| {
+        let mon = layout.monitors().next().unwrap();
+        let crops: Vec<_> = mon
+            .nuri_scratchpads
+            .visible()
+            .map(|sp| mon.nuri_scratch_slide_crop(&sp))
+            .collect();
+        let [crop] = crops[..] else {
+            panic!("{crops:?}");
+        };
+        // Never cut sideways.
+        assert!(crop.loc.x < -100_000 && crop.loc.x + crop.size.w > 100_000);
+        (f64::from(crop.loc.y), f64::from(crop.loc.y + crop.size.h))
+    };
+
+    let mut layout = console_with_a_tall_window();
+
+    // Showing. First frame: a whole screen up, so nothing of it is on the output, and the part
+    // of the window below row 720 is not drawn in its place.
+    check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1)]);
+    assert_eq!(transform(&layout), slid(-720.));
+    assert_eq!(rows(&layout), (720., 720.));
+
+    // In the middle: from the row at the top of the screen to row 720, which is on screen at
+    // 720 + offset; below it the backdrop shows.
+    check_ops_on_layout(&mut layout, [advance(50)]);
+    let offset = transform(&layout).offset_y;
+    assert!(-700. < offset && offset < -20., "{offset}");
+    assert_eq!(rows(&layout), (-offset, 720.));
+
+    // In place: drawn like a workspace, not cropped.
+    check_ops_on_layout(&mut layout, [advance(10_000)]);
+    assert_eq!(transform(&layout), IN_PLACE);
+    let (top, bottom) = rows(&layout);
+    assert!(top < -100_000. && bottom > 100_000.);
+
+    // Hiding: the same bounds on the way out, down to nothing at the last frame.
+    check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1)]);
+    assert_eq!(rows(&layout), (0., 720.));
+    check_ops_on_layout(&mut layout, [advance(50)]);
+    let offset = transform(&layout).offset_y;
+    assert!(-700. < offset && offset < -20., "{offset}");
+    assert_eq!(rows(&layout), (-offset, 720.));
+    // Turned back at the very end of the hide: the frame at progress 0.
+    check_ops_on_layout(&mut layout, [advance(10_000)]);
+    assert_eq!(transforms(&layout), []);
+
+    // An ordinary console travels its band: the rows on screen at the first frame are those
+    // under the band (360 to 720, where it has nothing), never rows below the output.
+    let mut layout = one_hidden_full_width();
+    reload_with(&mut layout, 1, sliding(0.5, true));
+    check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1), Op::Communicate(2)]);
+    assert_eq!(transform(&layout), slid(-360.));
+    assert_eq!(rows(&layout), (360., 720.));
+}
+
+#[test]
+fn a_hiding_slide_is_not_lifted_over_a_scratchpad_shown_under_the_top_layer() {
+    // sp1 and sp2 slide, sp3 fades.
+    let mut layout = one_hidden_full_width();
+    check_ops_on_layout(
+        &mut layout,
+        [
+            add(3),
+            to_scratch(Some(3), 2, false),
+            add(4),
+            to_scratch(Some(4), 3, false),
+        ],
+    );
+    layout.update_config(&parse(
+        r#"
+        scratchpad "sp1" { height 0.5; position "top"; slide-from-top; }
+        scratchpad "sp2" { height 0.5; position "top"; slide-from-top; }
+        "#,
+    ));
+
+    // One slide replaces another: both are in front of the bar, the incoming one on top.
+    check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1), advance(10_000)]);
+    check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(2), advance(50)]);
+    assert_eq!(shown(&layout), shown_on(1, 2));
+    assert_eq!(above_top_layer(&layout), [true, true]);
+
+    // The incoming one arrives first (here: its animation is replaced by a still state while
+    // the other is still on its way out): the outgoing one goes under the bar with it.
+    check_ops_on_layout(&mut layout, [advance(10_000)]);
+    check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(3), advance(50)]);
+    // sp3 fades in under the bar; sp2, sliding out, must not cover it from above the bar.
+    assert_eq!(shown(&layout), shown_on(1, 3));
+    assert_eq!(above_top_layer(&layout), [false, false]);
+
+    // With nothing shown, a hiding slide passes in front of the bar.
+    check_ops_on_layout(&mut layout, [advance(10_000), Op::ToggleScratchpad(1), advance(10_000)]);
+    check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1), advance(50)]);
+    assert_eq!(shown(&layout), []);
+    assert_eq!(above_top_layer(&layout), [true]);
+}
+
+#[test]
+fn a_sliding_console_is_not_lifted_while_a_window_is_dragged_over_it() {
+    let mut layout = one_hidden_full_width();
+    reload_with(&mut layout, 1, sliding(0.5, true));
+    check_ops_on_layout(
+        &mut layout,
+        [Op::ToggleScratchpad(1), Op::Communicate(2), advance(50)],
+    );
+    assert_eq!(above_top_layer(&layout), [true]);
+    let offset = transform(&layout).offset_y;
+    let y = 344. + offset - 5.;
+    assert_eq!(under(&layout, 100., y), Some(2));
+
+    // The dragged window and the insert hint are drawn with the workspaces, under the top
+    // layer: the console must not be lifted above them.
+    check_ops_on_layout(&mut layout, drag(2, (100., y), (900., 400.)));
+    assert!(matches!(
+        layout.interactive_move,
+        Some(InteractiveMoveState::Moving(_))
+    ));
+    // The hint is computed with the render elements, before each frame is drawn.
+    layout.update_render_elements(None);
+    let mon = layout.monitors().next().unwrap();
+    assert!(mon.insert_hint.is_some());
+    assert_eq!(above_top_layer(&layout), [false]);
+
+    check_ops_on_layout(&mut layout, [Op::InteractiveMoveEnd { window: 2 }]);
+    layout.update_render_elements(None);
+    let mon = layout.monitors().next().unwrap();
+    assert!(mon.insert_hint.is_none());
+    assert_eq!(above_top_layer(&layout), [true]);
+}
+
+#[test]
+fn the_slide_distance_includes_the_shadow_below_the_windows() {
+    let mut options = Options::default();
+    options.layout.shadow.on = true;
+    let mut layout = check_ops_with_options(
+        options,
+        [
+            Op::AddOutput(1),
+            add(1),
+            add(2),
+            to_scratch(Some(2), 1, false),
+            Op::CompleteAnimations,
+        ],
+    );
+    reload_with(&mut layout, 1, sliding(0.5, true));
+    check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1), Op::Communicate(2)]);
+    let [(2, tile)] = sp1_tiles(&layout)[..] else {
+        panic!("{:?}", sp1_tiles(&layout));
+    };
+    assert_eq!(tile.loc.y + tile.size.h, 344.);
+    // The default shadow reaches 5 (offset) + 5 (spread) + 45 (three sigma of softness 30) below
+    // the window: 399, below the band's 360.
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::CompleteAnimations,
+            Op::ToggleScratchpad(1),
+            Op::CompleteAnimations,
+            Op::ToggleScratchpad(1),
+        ],
+    );
+    assert_eq!(transform(&layout), slid(-399.));
+}
+
+#[test]
+fn the_slide_distance_ignores_windows_scrolled_out_of_view() {
+    let mut layout = one_hidden_full_width();
+    reload_with(&mut layout, 1, sliding(0.5, true));
+    show_sp1(&mut layout);
+    // Window 2 fills the band; window 3, fullscreen in the next column, is off the screen.
+    check_ops_on_layout(
+        &mut layout,
+        [
+            add(3),
+            Op::FullscreenWindow(3),
+            Op::Communicate(3),
+            Op::FocusColumnFirst,
+            Op::MaximizeColumn,
+            Op::Communicate(2),
+            Op::CompleteAnimations,
+            Op::Refresh { is_active: true },
+        ],
+    );
+    let tiles = sp1_tiles(&layout);
+    let (_, off_screen) = tiles.iter().find(|(id, _)| *id == 3).unwrap();
+    assert!(off_screen.loc.x >= 1280., "{tiles:?}");
+    assert_eq!(off_screen.size.h, 720., "{tiles:?}");
+
+    check_ops_on_layout(
+        &mut layout,
+        [Op::ToggleScratchpad(1), Op::CompleteAnimations, Op::ToggleScratchpad(1)],
+    );
+    // The band, not the fullscreen window nobody sees.
+    assert_eq!(transform(&layout), slid(-360.));
+}
+
+#[test]
+fn only_the_workspace_with_the_keyboard_focus_draws_as_active() {
+    // What `Monitor::update_render_elements()` passes on: (to its workspaces, to its
+    // scratchpads, of which only the shown one takes it). The focus ring's state itself is not
+    // readable from here.
+    let split = |layout: &Layout<TestWindow>, is_active: bool| {
+        let mon = layout.monitors().next().unwrap();
+        mon.nuri_scratchpads.split_active(is_active)
+    };
+    let mut layout = one_hidden_full_width();
+    assert_eq!(split(&layout, true), (true, true));
+    assert_eq!(split(&layout, false), (false, false));
+
+    // Shown, from the first frame of the show: the workspace underneath is inactive.
+    check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1)]);
+    assert_eq!(split(&layout, true), (false, true));
+    assert_eq!(split(&layout, false), (false, false));
+    layout.update_render_elements(None);
+
+    // On its way out: the workspace is active again at once.
+    check_ops_on_layout(&mut layout, [Op::CompleteAnimations, Op::ToggleScratchpad(1)]);
+    assert_eq!(anim(&layout, 1), (false, true, 1.));
+    assert_eq!(split(&layout, true), (true, true));
+    layout.update_render_elements(None);
 }

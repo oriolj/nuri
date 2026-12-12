@@ -20,7 +20,8 @@
 //! `nuri_scratch_configure_ws()` sizes its first configure, `nuri_scratch_rule_target()` makes
 //! it an `AddWindowTarget::Workspace` at map, and `nuri_scratch_add_window()` never shows a
 //! hidden scratchpad: a window that opens in one (by the rule, or next to its parent there) stays
-//! hidden with it, whatever focus it asks for. Only the user's actions show a scratchpad.
+//! hidden with it, whatever focus it asks for. A scratchpad is shown by the user's actions, and
+//! by a window already mapped in it that is activated (`nuri_scratch_activate_window()`).
 //!
 //! Storage: each monitor holds its scratchpads (`Monitor::nuri_scratchpads`), so a hidden one
 //! keeps an output like an inactive workspace does (frame callbacks, dmabuf feedback and
@@ -47,6 +48,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use niri_config::scratchpad::ScratchpadPosition;
+use niri_config::utils::MergeWith as _;
 use niri_config::Color;
 
 use niri_ipc::{SizeChange, WindowLayout};
@@ -79,7 +81,7 @@ const SHOW_ZOOM_FROM: f64 = 1.04;
 /// `progress`. Never below 1: the faded image is cropped to the output, so a smaller one would
 /// show its cut edges inside the screen.
 pub(super) fn show_scale(progress: f64) -> f64 {
-    1. + (SHOW_ZOOM_FROM - 1.) * (1. - progress.min(1.))
+    1. + (SHOW_ZOOM_FROM - 1.) * (1. - progress.clamp(0., 1.))
 }
 
 /// The opacity a scratchpad is drawn with at show progress `progress`.
@@ -135,7 +137,8 @@ pub struct Scratchpad<W: LayoutElement> {
     /// The show (towards 1) or hide (towards 0) animation of the fade and zoom (or of the slide,
     /// with `slide-from-top`) and of the backdrop.
     anim: Option<ShowAnim>,
-    /// Whether it had windows at the last refresh, to hide it once its last window leaves.
+    /// Whether it has had windows since it was shown (as of the last refresh, or since one
+    /// arrived, `window_arrived()`), to hide it once its last window leaves.
     had_windows: bool,
     /// When its `spawn-when-empty` command was last run (the unadjusted clock), until a window
     /// arrives: no second run while the first one's window is still on its way
@@ -318,11 +321,17 @@ impl<W: LayoutElement> Scratchpad<W> {
     /// `position` puts it), or the whole output at full height. The band is where windows are
     /// laid out, not where they are drawn: when a window reaches below it (fullscreen, a tall
     /// floating window or dialog), the distance is the lowest window bottom instead, at most the
-    /// output's height (the rest is off the screen anyway).
+    /// output's height (the rest is off the screen anyway, and is not drawn during the slide:
+    /// `Monitor::nuri_scratch_slide_crop()`).
+    ///
+    /// A window's bottom is that of what is drawn for it: its tile, plus the focus ring and the
+    /// shadow under it (`tile_overhang_below()`), or a strip of shadow would hang over the bar
+    /// at the first frame. Windows scrolled out of view sideways (no part of their tile within
+    /// the output's width) do not count: nobody sees them leave.
     fn slide_distance(&self) -> f64 {
-        let view_height = self.ws.view_size().h;
+        let view_size = self.ws.view_size();
         if self.ws.nuri_band.height >= 1. {
-            return view_height;
+            return view_size.h;
         }
 
         let area = self.ws.working_area();
@@ -331,9 +340,33 @@ impl<W: LayoutElement> Scratchpad<W> {
             .ws
             .tiles_with_render_positions()
             .filter(|(_, _, visible)| *visible)
-            .map(|(tile, pos, _)| pos.y + tile.tile_size().h)
+            .filter(|(tile, pos, _)| pos.x < view_size.w && pos.x + tile.tile_size().w > 0.)
+            .map(|(tile, pos, _)| pos.y + tile.tile_size().h + self.tile_overhang_below(tile))
             .fold(band, f64::max);
-        f64::min(lowest, view_height)
+        f64::min(lowest, view_size.h)
+    }
+
+    /// How far below its own rectangle a tile may draw: the width of its focus ring, or the
+    /// reach of its shadow (as `Shadow::update_render_elements()` sizes it: the vertical offset,
+    /// the spread and three sigma of the softness), whichever is more. An upper bound, from the
+    /// settings: a fullscreen tile draws neither, and logical pixels are rounded up whole.
+    fn tile_overhang_below(&self, tile: &Tile<W>) -> f64 {
+        // nuri(scratchpad): mirrors the extents in Shadow::update_render_elements() and the focus
+        // ring around the tile in Tile::update_render_elements()
+        let ring = tile.focus_ring();
+        let ring = if ring.is_off() { 0. } else { ring.width() };
+
+        let shadow = self.ws.options.layout.shadow;
+        let shadow = shadow.merged_with(&tile.window().rules().shadow);
+        let shadow = if shadow.on {
+            let blur = (shadow.softness / 2. * 3.).ceil();
+            let spread = shadow.spread.abs().ceil().copysign(shadow.spread);
+            shadow.offset.y.0.ceil() + spread + blur
+        } else {
+            0.
+        };
+
+        f64::max(ring, shadow).max(0.)
     }
 
     /// Measures the slide's distance again, for a window that was put in right after the
@@ -373,6 +406,13 @@ impl<W: LayoutElement> Scratchpad<W> {
             // while it was hidden is shown empty, and must not auto-hide at the next refresh.
             self.had_windows = self.ws.has_windows();
         }
+        // Already there (a second toggle in the same tick): nothing to animate. An easing
+        // animation from a value to itself would still last its whole duration, with redraws,
+        // frozen pointer focus and a console in front of the bar for nothing.
+        if (from - self.target()).abs() <= f64::EPSILON {
+            self.anim = None;
+            return;
+        }
         let config = self.ws.options.animations.scratchpad_open_close.0;
         let anim = Animation::new(self.ws.clock.clone(), from, self.target(), 0., config);
         // A reversed animation keeps its buffer and its slide distance, so that it turns back
@@ -386,6 +426,14 @@ impl<W: LayoutElement> Scratchpad<W> {
             offscreen,
             slide_distance,
         });
+    }
+
+    /// A window was put into it (opened, moved in or dropped): it has had windows, so it hides
+    /// when the last one leaves, even if that happens before the next refresh sees the window;
+    /// and its `spawn-when-empty` command, if one was on its way, has arrived.
+    fn window_arrived(&mut self) {
+        self.had_windows = true;
+        self.spawn_pending = None;
     }
 
     /// Hides it at once, without the animation.
@@ -539,10 +587,26 @@ impl<W: LayoutElement> Scratchpads<W> {
             .any(|sp| sp.anim.is_some() || (sp.shown && sp.ws.are_transitions_ongoing()))
     }
 
+    /// Hook at the start of `Monitor::update_render_elements()`, given whether the monitor is
+    /// the active one: whether its workspaces draw as active (focus ring and border colors,
+    /// the shadow's color), and whether its shown scratchpad does. Only one of the two: the
+    /// one whose window has the keyboard focus. Otherwise the focused window of the workspace
+    /// under a shown scratchpad would keep its active ring, a second one on screen (plainly
+    /// visible with a light or transparent `backdrop-color`).
+    ///
+    /// Drawing only: which window is activated for its client is `Workspace::refresh()`'s
+    /// business (`Scratchpads::refresh()` and the hook in `Layout::refresh()`).
+    pub(super) fn split_active(&self, is_active: bool) -> (bool, bool) {
+        (is_active && !self.is_shown(), is_active)
+    }
+
     /// Like `Monitor::update_render_elements()`: every scratchpad for windows moving between
-    /// workspaces, only those on screen for the rest.
+    /// workspaces, only those on screen for the rest. `is_active`: the monitor is the active
+    /// one; only its shown scratchpad draws as active, not one on its way out, whose window
+    /// has lost the focus (see `split_active()`).
     pub fn update_render_elements(&mut self, is_active: bool, view_size: Size<f64, Logical>) {
         for sp in &mut self.list {
+            let is_active = is_active && sp.shown;
             sp.ws
                 .update_render_elements(is_active, RenderLayer::MovingBetweenWorkspaces);
             if sp.is_visible() {
@@ -645,7 +709,9 @@ impl<W: LayoutElement> Workspace<W> {
     /// Hook of `Workspace::update_output_size()`: the working area of a workspace that uses only
     /// a band of it (a scratchpad with a `height` or a `width`): the output's working area, with
     /// the height cut and placed by the `position` (centre, top or bottom), and the width cut and
-    /// centred. Sizes and offsets are rounded to physical pixels, and at least one pixel is left.
+    /// centred. Sizes are rounded to physical pixels, and at least one pixel is left; offsets are
+    /// rounded down to them, so that the band never reaches past the area (which need not be a
+    /// whole number of physical pixels at a fractional scale).
     pub(super) fn nuri_working_area(
         &self,
         mut area: Rectangle<f64, Logical>,
@@ -653,6 +719,9 @@ impl<W: LayoutElement> Workspace<W> {
     ) -> Rectangle<f64, Logical> {
         let band = self.nuri_band;
         let round = |x: f64| (x * scale).round() / scale;
+        // Down to a physical pixel, where a millionth short of one is float noise and counts as
+        // that pixel (1544 pixels to share out must not give 771 and 773); never more than `x`.
+        let floor = |x: f64| f64::min((x * scale + 1e-6).floor() / scale, x);
         // A share of a length: at least one physical pixel, at most all of it.
         let cut = |length: f64, share: f64| f64::min(length, round(length * share).max(1. / scale));
         if band.height < 1. {
@@ -663,12 +732,12 @@ impl<W: LayoutElement> Workspace<W> {
                 ScratchpadPosition::Center => free / 2.,
                 ScratchpadPosition::Bottom => free,
             };
-            area.loc.y += round(top);
+            area.loc.y += floor(top);
             area.size.h = height;
         }
         if band.width < 1. {
             let width = cut(area.size.w, band.width);
-            area.loc.x += round((area.size.w - width) / 2.);
+            area.loc.x += floor((area.size.w - width) / 2.);
             area.size.w = width;
         }
         area
@@ -684,6 +753,36 @@ impl<W: LayoutElement> Workspace<W> {
         if self.current_output().is_some() {
             self.update_output_size();
         }
+    }
+}
+
+/// The x to give `Workspace::dnd_scroll_gesture_scroll()` for a drag at `x` on an output
+/// `view_width` wide, so that the edge strips (`trigger_width` wide) are at the output's edges
+/// and not at those of the workspace's working `area` (the band of a narrow scratchpad): in a
+/// strip, as far from the area's edge as the pointer is from the output's, for the same speed
+/// ramp (in proportion when the area is too narrow for two whole strips, which the workspace
+/// then shortens); anywhere else, the middle of the area, which requests no scroll.
+fn dnd_scroll_x(
+    x: f64,
+    view_width: f64,
+    area: Rectangle<f64, Logical>,
+    trigger_width: f64,
+) -> f64 {
+    // nuri(scratchpad): mirrors the strip arithmetic of Workspace::dnd_scroll_gesture_scroll()
+    let middle = area.loc.x + area.size.w / 2.;
+    if trigger_width <= 0. {
+        return middle;
+    }
+    // The strip the workspace will use, and how far into it the pointer is, 0 to 1.
+    let strip = f64::min(trigger_width, area.size.w / 2.);
+    let from_left = x.max(0.);
+    let from_right = (view_width - x).max(0.);
+    if from_left < trigger_width {
+        area.loc.x + strip * (from_left / trigger_width)
+    } else if from_right < trigger_width {
+        area.loc.x + area.size.w - strip * (from_right / trigger_width)
+    } else {
+        middle
     }
 }
 
@@ -751,9 +850,16 @@ impl<W: LayoutElement> Monitor<W> {
         })
     }
 
-    /// Hook of `Layout::advance_animations()`: a drag near the left or right edge scrolls the
-    /// shown scratchpad, which covers the output, and not the workspace under it. Returns whether
-    /// a scratchpad took the scroll (upstream then leaves the workspace under the pointer alone).
+    /// Hook of `Layout::advance_animations()`: a drag near the left or right edge of the screen
+    /// scrolls the shown scratchpad, which covers the output, and not the workspace under it.
+    /// Returns whether a scratchpad took the scroll (upstream then leaves the workspace under the
+    /// pointer alone).
+    ///
+    /// The edges are the output's, not the band's: `Workspace::dnd_scroll_gesture_scroll()`
+    /// clamps the position to its working area, so with a reduced `width` the whole backdrop
+    /// beside the band would count as "at the edge" and scroll at full speed, and a
+    /// drag-and-drop held there would never hide the scratchpad (upstream starts no hold while
+    /// it scrolls).
     pub(super) fn nuri_scratch_dnd_scroll(
         &mut self,
         pos_within_output: Point<f64, Logical>,
@@ -762,7 +868,14 @@ impl<W: LayoutElement> Monitor<W> {
         let Some(ws) = self.nuri_scratchpads.shown_mut() else {
             return false;
         };
-        *scrolled |= ws.dnd_scroll_gesture_scroll(pos_within_output, 1.);
+        let x = dnd_scroll_x(
+            pos_within_output.x,
+            ws.view_size().w,
+            ws.working_area(),
+            ws.options.gestures.dnd_edge_view_scroll.trigger_width,
+        );
+        let pos = Point::from((x, pos_within_output.y));
+        *scrolled |= ws.dnd_scroll_gesture_scroll(pos, 1.);
         true
     }
 
@@ -1200,6 +1313,7 @@ impl<W: LayoutElement> Layout<W> {
             is_floating,
             None,
         );
+        sp.window_arrived();
         if activate {
             sp.measure_unseen_slide();
         }
@@ -1354,7 +1468,9 @@ impl<W: LayoutElement> Layout<W> {
         // for (an activation token, open-focused true), like Hyprland's "silent".
         let is_shown = self.nuri_scratch_get(loc).shown;
 
-        let ws = &mut self.nuri_scratch_get_mut(loc).ws;
+        let sp = self.nuri_scratch_get_mut(loc);
+        sp.window_arrived();
+        let ws = &mut sp.ws;
         let ws_target = match target {
             AddWindowTarget::NextTo(next_to) => WorkspaceAddWindowTarget::NextTo(next_to),
             _ => WorkspaceAddWindowTarget::Auto,
@@ -1543,6 +1659,9 @@ impl<W: LayoutElement> Layout<W> {
         };
         let rv = monitors[mon_idx].nuri_scratch_drop(move_);
         if rv.is_none() {
+            if let Some(idx) = monitors[mon_idx].nuri_scratchpads.shown_idx() {
+                monitors[mon_idx].nuri_scratchpads.list[idx].window_arrived();
+            }
             *active_monitor_idx = mon_idx;
             self.nuri_scratchpads.ipc_resync.set(true);
         }

@@ -17,7 +17,7 @@
 //! A scratchpad with `slide-from-top` (a drop-down console) slides down from above the screen
 //! instead: drawn directly at full opacity and zoom 1, moved up by the show offset
 //! (`Monitor::nuri_scratch_show_transform()`) and cropped to the output. Hit-testing follows
-//! that offset while it slides in (`nuri_scratch_hit_geo()`: windows, resize edges and the
+//! that offset while it slides in (`nuri_scratch_hit()`: windows, resize edges and the
 //! backdrop); the insert hint, drops and the start of an interactive move use the place where it
 //! ends up (`nuri_scratch_geo()`), like the fade.
 //!
@@ -111,25 +111,76 @@ impl<W: LayoutElement> Monitor<W> {
         Some((sp.ws, self.nuri_scratch_geo()))
     }
 
-    /// The shown scratchpad and where it is drawn at this moment, for hit-testing: its place,
-    /// moved up by the slide's offset while one with `slide-from-top` slides in, so that a click
-    /// lands on what is under the pointer. The same rounded offset as the render.
-    fn nuri_scratch_hit_geo(&self) -> Option<(&Workspace<W>, Rectangle<f64, Logical>)> {
+    /// The shown scratchpad, where it is drawn at this moment, and the position within it, for
+    /// hit-testing: its place, moved up by the slide's offset while one with `slide-from-top`
+    /// slides in, so that a click lands on what is under the pointer. The same rounded offset as
+    /// the render, and the same bound (`nuri_scratch_slide_crop()`): what is below the output's
+    /// bottom edge when the scratchpad is in place is not drawn while it slides, so a position
+    /// that falls there hits nothing of it (`None` for the position).
+    #[allow(clippy::type_complexity)]
+    fn nuri_scratch_hit(
+        &self,
+        pos_within_output: Point<f64, Logical>,
+    ) -> Option<(&Workspace<W>, Point<f64, Logical>, Option<Point<f64, Logical>>)> {
         let sp = self.nuri_scratchpads.shown_visible()?;
         let mut geo = self.nuri_scratch_geo();
         geo.loc.y += self.nuri_scratch_show_transform(&sp).offset_y;
-        Some((sp.ws, geo))
+        let pos = pos_within_output - geo.loc;
+        Some((sp.ws, geo.loc, (pos.y < geo.size.h).then_some(pos)))
+    }
+
+    /// The crop bounds of a scratchpad that is drawn directly (not through the fade's offscreen
+    /// buffer), relative to its geometry, for the offset it is drawn at.
+    ///
+    /// Sliding: the rows that are on the output now (those from `-offset` on, the ones above are
+    /// still above the screen) and that are on it when the scratchpad is in place (those above
+    /// the output's height). Without the second bound a window taller than the output, whose
+    /// lower part is never on screen, would show that part during the slide: the slide travels
+    /// at most the output's height, so it would be on screen at the first frame and vanish at
+    /// the last. Infinite horizontally, like the workspaces during a switch (see the HACK
+    /// comment in `render_workspaces()`). Still: no crop.
+    pub(in crate::layout) fn nuri_scratch_slide_crop(
+        &self,
+        sp: &VisibleScratchpad<W>,
+    ) -> Rectangle<i32, Physical> {
+        if !matches!(sp.style, ShowStyle::Slide(_)) {
+            return nuri_no_crop();
+        }
+        let scale = self.scale.fractional_scale();
+        let geo = self.nuri_scratch_geo();
+        let offset = Point::from((0., self.nuri_scratch_show_transform(sp).offset_y));
+        let loc_px: Point<i32, Physical> = (geo.loc + offset).to_physical_precise_round(scale);
+        let size: Size<i32, Physical> = geo.size.to_physical_precise_ceil(scale);
+        let top = -loc_px.y;
+        let bottom = i32::min(top + size.h, size.h);
+        Rectangle::new(
+            Point::from((-i32::MAX / 2, top)),
+            Size::from((i32::MAX, i32::max(bottom - top, 0))),
+        )
     }
 
     /// Whether a scratchpad on screen is drawn in front of the top layer-shell layer (the bar)
     /// instead of with the workspaces: one with `slide-from-top`, while it slides in or out.
+    ///
     /// Never when the workspaces themselves are drawn above the top layer (a fullscreen window):
     /// that render path has no top layer and does not call the hook that draws these.
+    ///
+    /// Never one that slides out while the shown scratchpad is drawn under the top layer (one
+    /// that fades in, or is in place): the one on its way out would cover the one coming in.
+    /// The shown one is the topmost, so the others are lifted only with it.
+    ///
+    /// Never while a window is dragged over this monitor (it has an insert hint then): the
+    /// dragged window is drawn with the workspaces, under the top layer, and the insert hint
+    /// belongs under it, so the scratchpad stays there with both.
     pub(in crate::layout) fn nuri_scratch_is_above_top_layer(
         &self,
         sp: &VisibleScratchpad<W>,
     ) -> bool {
-        matches!(sp.style, ShowStyle::Slide(_)) && !self.render_above_top_layer()
+        let slides = |sp: &VisibleScratchpad<W>| matches!(sp.style, ShowStyle::Slide(_));
+        slides(sp)
+            && !self.render_above_top_layer()
+            && self.insert_hint.is_none()
+            && self.nuri_scratchpads.shown_visible().is_none_or(|sp| slides(&sp))
     }
 
     /// Hook of `Monitor::render_workspaces()`: the scratchpads on screen, topmost first, then the
@@ -227,19 +278,11 @@ impl<W: LayoutElement> Monitor<W> {
             let scale = self.scale.fractional_scale();
             let loc = geo.loc + Point::from((0., transform.offset_y));
             let loc_px: Point<i32, Physical> = loc.to_physical_precise_round(scale);
-            // Sliding: cropped to the output's height, so that what is still above the screen is
-            // not drawn (the bounds are relative to the scratchpad, hence moved back down).
-            // Infinite horizontally, like the workspaces during a switch (see the HACK comment in
-            // `render_workspaces()`).
-            let crop = if matches!(sp.style, ShowStyle::Slide(_)) {
-                let size: Size<i32, Physical> = geo.size.to_physical_precise_ceil(scale);
-                Rectangle::new(
-                    Point::from((-i32::MAX / 2, -loc_px.y)),
-                    Size::from((i32::MAX, size.h)),
-                )
-            } else {
-                nuri_no_crop()
-            };
+            // Sliding: only what is on the output, now and in place.
+            let crop = self.nuri_scratch_slide_crop(&sp);
+            if crop.size.h <= 0 {
+                continue;
+            }
             self.nuri_render_scratchpad_contents(
                 ctx.r(),
                 sp.ws,
@@ -388,10 +431,10 @@ impl<W: LayoutElement> Monitor<W> {
         &self,
         pos_within_output: Point<f64, Logical>,
     ) -> Option<Option<(&W, HitType)>> {
-        let (ws, geo) = self.nuri_scratch_hit_geo()?;
+        let (ws, loc, pos) = self.nuri_scratch_hit(pos_within_output)?;
         Some(
-            ws.window_under(pos_within_output - geo.loc)
-                .map(|(win, hit)| (win, hit.offset_win_pos(geo.loc))),
+            pos.and_then(|pos| ws.window_under(pos))
+                .map(|(win, hit)| (win, hit.offset_win_pos(loc))),
         )
     }
 
@@ -400,8 +443,8 @@ impl<W: LayoutElement> Monitor<W> {
         &self,
         pos_within_output: Point<f64, Logical>,
     ) -> Option<Option<ResizeEdge>> {
-        let (ws, geo) = self.nuri_scratch_hit_geo()?;
-        Some(ws.resize_edges_under(pos_within_output - geo.loc))
+        let (ws, _, pos) = self.nuri_scratch_hit(pos_within_output)?;
+        Some(pos.and_then(|pos| ws.resize_edges_under(pos)))
     }
 
     /// Whether the position is on the backdrop of a shown scratchpad (not on one of its windows).

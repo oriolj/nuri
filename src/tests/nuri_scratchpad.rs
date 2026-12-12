@@ -580,3 +580,122 @@ fn a_backdrop_click_with_the_flag_off_keeps_the_scratchpad_and_reaches_nothing()
         assert!(!is_scratchpad_shown(&mut f));
     }
 }
+
+// The third review round (2026-12-12).
+
+/// A surface over the whole output on `layer_kind`, mapped. Returns its surface.
+fn full_layer(
+    f: &mut Fixture,
+    id: ClientId,
+    layer_kind: Layer,
+    interactivity: KeyboardInteractivity,
+) -> WlSurface {
+    let layer = f.client(id).create_layer(None, layer_kind, "");
+    let surface = layer.surface.clone();
+    layer.set_configure_props(LayerConfigureProps {
+        anchor: Some(Anchor::all()),
+        kb_interactivity: Some(interactivity),
+        ..Default::default()
+    });
+    layer.commit();
+    f.roundtrip(id);
+    let layer = f.client(id).layer(&surface);
+    layer.attach_new_buffer();
+    layer.set_size(1920, 1080);
+    layer.ack_last_and_commit();
+    f.double_roundtrip(id);
+    surface
+}
+
+/// What has the keyboard: `"layer"`, `"window"` or `"nothing"` (the layout without a window).
+fn keyboard(f: &mut Fixture, id: ClientId) -> &'static str {
+    use crate::niri::KeyboardFocus;
+
+    // The keyboard focus is recomputed at the refresh that ends each dispatch.
+    f.double_roundtrip(id);
+    match &f.niri().keyboard_focus {
+        KeyboardFocus::LayerShell { .. } => "layer",
+        KeyboardFocus::Layout { surface: Some(_) } => "window",
+        KeyboardFocus::Layout { surface: None } => "nothing",
+        _ => "other",
+    }
+}
+
+#[test]
+fn an_empty_shown_scratchpad_keeps_the_keyboard_from_the_widgets_under_it() {
+    use KeyboardInteractivity::{Exclusive, OnDemand};
+
+    for (layer_kind, interactivity) in [
+        (Layer::Background, Exclusive),
+        (Layer::Bottom, Exclusive),
+        (Layer::Background, OnDemand),
+        (Layer::Bottom, OnDemand),
+    ] {
+        let what = format!("{layer_kind:?} {interactivity:?}");
+        let (mut f, id) = fixture();
+
+        // A desktop widget that wants the keyboard, under a focused window.
+        let widget = full_layer(&mut f, id, layer_kind, interactivity);
+        if interactivity == Exclusive {
+            // Upstream: with no window, an exclusive surface under the windows has the keyboard.
+            assert_eq!(keyboard(&mut f, id), "layer", "{what}");
+        }
+        let (window, _, _) = create_window(&mut f, id, None, None);
+        map(&mut f, id, &window);
+        assert_eq!(keyboard(&mut f, id), "window", "{what}");
+        if interactivity == OnDemand {
+            // The widget was clicked: an on-demand surface then has the keyboard.
+            let clicked = f.niri().mapped_layer_surfaces.keys().next().cloned();
+            assert!(clicked.is_some());
+            f.niri().focus_layer_surface_if_on_demand(clicked);
+            assert_eq!(keyboard(&mut f, id), "layer", "{what}");
+        }
+
+        // The console is shown empty (its terminal has not mapped yet). The widget is behind
+        // the backdrop: the keys must not go to it.
+        let _ = f.client(id).state.format_recent_keyboard_events(&widget);
+        f.niri().layout.toggle_scratchpad("console");
+        assert!(is_scratchpad_shown(&mut f));
+        assert!(f.niri().layout.focus().is_none());
+        assert_eq!(keyboard(&mut f, id), "nothing", "{what}");
+        // As the widget's client sees it on the seat: no `enter` (an exclusive one, which
+        // upstream gives the keyboard when no window has the focus), and a `leave` for the
+        // on-demand one that had it.
+        let events = f.client(id).state.format_recent_keyboard_events(&widget);
+        let expected = if interactivity == OnDemand { "leave" } else { "" };
+        assert_eq!(events, expected, "{what}");
+
+        // A window maps in the console and gets the keyboard.
+        let (terminal, _, _) = create_window(&mut f, id, None, None);
+        map(&mut f, id, &terminal);
+        assert_eq!(scratch_window_count(&mut f), 1);
+        assert!(is_scratchpad_shown(&mut f));
+        assert_eq!(keyboard(&mut f, id), "window", "{what}");
+        let focus = f.niri().keyboard_focus.surface().cloned();
+        let terminal_id = f.niri().layout.nuri_scratch_windows().next().map(|(_, win)| win.id());
+        let focused_id = focus.and_then(|surface| {
+            let (mapped, _) = f.niri().layout.find_window_and_output(&surface)?;
+            Some(mapped.id())
+        });
+        assert!(terminal_id.is_some());
+        assert_eq!(focused_id, terminal_id, "{what}");
+
+        // Hidden: the window on the workspace has the keyboard again (the terminal's map took
+        // it from the clicked on-demand widget for good: upstream clears the on-demand focus
+        // when a new window takes the focus, `src/handlers/compositor.rs`).
+        f.niri().layout.toggle_scratchpad("console");
+        assert_eq!(keyboard(&mut f, id), "window", "{what}");
+    }
+}
+
+#[test]
+fn layers_above_the_windows_keep_the_keyboard_over_an_empty_scratchpad() {
+    for layer_kind in [Layer::Top, Layer::Overlay] {
+        let (mut f, id) = fixture();
+        full_layer(&mut f, id, layer_kind, KeyboardInteractivity::Exclusive);
+        assert_eq!(keyboard(&mut f, id), "layer");
+        f.niri().layout.toggle_scratchpad("console");
+        assert!(is_scratchpad_shown(&mut f));
+        assert_eq!(keyboard(&mut f, id), "layer", "{layer_kind:?}");
+    }
+}

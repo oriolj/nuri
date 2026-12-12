@@ -1461,6 +1461,8 @@ impl State {
                     surface = Some(surface.unwrap_or(KeyboardFocus::Overview));
                 }
 
+                // nuri(scratchpad): the layers under a shown scratchpad get no keyboard.
+                surface = surface.or_else(|| Niri::nuri_scratch_keyboard_focus(mon, &layout_focus));
                 surface = surface.or_else(|| on_d_focus_on_layer(Layer::Bottom));
                 surface = surface.or_else(|| on_d_focus_on_layer(Layer::Background));
                 surface = surface.or_else(layout_focus);

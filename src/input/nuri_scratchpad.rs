@@ -6,8 +6,10 @@ use smithay::backend::input::MouseButton;
 use smithay::output::Output;
 use smithay::utils::{Logical, Point};
 
-use crate::niri::{Niri, PointContents, State};
+use crate::layout::monitor::Monitor;
+use crate::niri::{KeyboardFocus, Niri, PointContents, State};
 use crate::window::mapped::MappedId;
+use crate::window::Mapped;
 
 impl State {
     /// The scratchpad actions, from `State::do_action()`.
@@ -66,6 +68,26 @@ impl State {
 }
 
 impl Niri {
+    /// Hook of `State::update_keyboard_focus()`, where the layout's turn comes, after the lock
+    /// screen, the built-in UIs, the pop-up grabs and the overlay and top layers: while the
+    /// focused monitor shows a scratchpad, the keyboard goes to the layout and no further, that
+    /// is, to the scratchpad's focused window, or to nothing while it is empty (a console whose
+    /// `spawn-when-empty` terminal has not mapped yet). `None` without a shown scratchpad.
+    ///
+    /// Upstream's fallbacks after the layout are the bottom and background layers (a surface
+    /// with exclusive keyboard interactivity when no window has the focus, and before the layout
+    /// one that took the keyboard on demand): they are behind the backdrop, and a desktop
+    /// widget there would get what is typed for the terminal that is about to open.
+    pub fn nuri_scratch_keyboard_focus(
+        mon: &Monitor<Mapped>,
+        layout_focus: impl FnOnce() -> Option<KeyboardFocus>,
+    ) -> Option<KeyboardFocus> {
+        if !mon.nuri_scratch_is_shown() {
+            return None;
+        }
+        Some(layout_focus().unwrap_or(KeyboardFocus::Layout { surface: None }))
+    }
+
     /// A left or right click on the dim backdrop of a shown scratchpad hides it (unless its
     /// `hide-on-backdrop-click` is off). Returns whether the click was on the backdrop, in which
     /// case the caller consumes it, hidden or not. Hook of `State::on_pointer_button()`,

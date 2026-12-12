@@ -1137,6 +1137,8 @@ impl<W: LayoutElement> Monitor<W> {
     }
 
     pub fn update_render_elements(&mut self, is_active: bool) {
+        // nuri(scratchpad): under a shown scratchpad the workspaces do not draw as active.
+        let (is_active, nuri_is_active) = self.nuri_scratchpads.split_active(is_active);
         let mut insert_hint_ws_geo = None;
         let insert_hint_ws_id = self
             .insert_hint
@@ -1148,7 +1150,7 @@ impl<W: LayoutElement> Monitor<W> {
         }
         // nuri(scratchpad)
         self.nuri_scratchpads
-            .update_render_elements(is_active, self.view_size);
+            .update_render_elements(nuri_is_active, self.view_size);
 
         for (ws, geo) in self.workspaces_with_render_geo_mut(true) {
             ws.update_render_elements(is_active, RenderLayer::Normal);
