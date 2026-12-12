@@ -23,7 +23,29 @@ use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::RenderCtx;
 use crate::utils::ResizeEdge;
 
+/// Which of a monitor's focus rings are drawn, see `Monitor::nuri_focus_rings()`.
+pub(in crate::layout) struct FocusRings {
+    /// The focused pinned window's.
+    pub pinned: bool,
+    /// The one of the workspaces' focused window (and of a shown scratchpad's).
+    pub workspaces: bool,
+}
+
 impl<W: LayoutElement> Monitor<W> {
+    /// Who draws the focus ring, given the `focus_ring` that `Monitor::render_workspaces()` is
+    /// called with: at most one window per monitor, as upstream. The pinned layer's active
+    /// window only while the layer has the keyboard focus (a floating-only workspace always
+    /// calls its floating space active, so it would draw a ring in the inactive colour for
+    /// good), and then the window of the workspace under it does not. Under a shown scratchpad
+    /// the layer never has the focus, so the workspace there is drawn as without the layer.
+    pub(in crate::layout) fn nuri_focus_rings(&self, focus_ring: bool) -> FocusRings {
+        let pinned = focus_ring && self.nuri_pinned_focused();
+        FocusRings {
+            pinned,
+            workspaces: focus_ring && !pinned,
+        }
+    }
+
     /// Called from the hook of `Monitor::render_workspaces()` after the scratchpads: the pinned
     /// windows, topmost first. Also while the layer has no window left, for the close animation
     /// of the last one.
@@ -92,16 +114,18 @@ impl<W: LayoutElement> Monitor<W> {
 
     /// The drop of a window that was dragged out of a pinned layer and still floats: into this
     /// monitor's pinned layer, where it was dropped (the floating space keeps it on screen).
-    pub(in crate::layout) fn nuri_pinned_drop(&mut self, move_: InteractiveMoveData<W>) {
-        let zoom = self.overview_zoom();
+    /// Returns whether the layer took the keyboard focus.
+    pub(in crate::layout) fn nuri_pinned_drop(&mut self, move_: InteractiveMoveData<W>) -> bool {
         let win_id = move_.tile.window().id().clone();
-        let tile_render_loc = move_.tile_render_location(zoom);
+        // At zoom 1, as the layer is drawn: where the pointer holds the window at full size,
+        // also when the overview opened during the drag and the window is dragged zoomed out.
+        let tile_render_loc = move_.tile_render_location(1.);
 
         let ws = self.nuri_pinned_ensure();
         nuri_drop_floating(ws, move_, tile_render_loc, ActivateWindow::No);
 
         // The dropped window is the focused one, as upstream's is (not in the overview).
         ws.activate_window(&win_id);
-        self.nuri_pinned_take_focus();
+        self.nuri_pinned_take_focus()
     }
 }

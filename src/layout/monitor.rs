@@ -1771,7 +1771,7 @@ impl<W: LayoutElement> Monitor<W> {
         let _span = tracy_client::span!("Monitor::render_workspaces");
 
         // nuri(scratchpad): the shown scratchpad and its dim backdrop, on top.
-        self.nuri_render_scratchpads(ctx.r(), focus_ring, push);
+        let focus_ring = self.nuri_render_scratchpads(ctx.r(), focus_ring, push);
 
         let scale = self.scale.fractional_scale();
         // Ceil the height in physical pixels.

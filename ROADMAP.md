@@ -586,8 +586,10 @@ Decisions taken while building stage 2:
   meaning and the layer is reached by Alt-Tab, `focus-window`, the mouse or
   `focus-window-previous`. A cycle (tiling, the workspace's floating windows, the pinned ones)
   was considered and not built: it changes what an upstream action does on a workspace that has
-  nothing pinned-specific about it. Leaving the layer with the switch action always lands on
-  the tiled windows.
+  nothing pinned-specific about it. Leaving the layer with the switch action lands on the
+  tiled windows, or on the workspace's floating window when it has no tiled one; over a
+  workspace with nowhere to go, the switch action and `focus-tiling` leave the focus on the
+  pinned window (review of 2026-12-12).
 - **The overview belongs to the workspaces**: opening it takes the focus from the layer, and a
   click on a pinned window there only raises it (stage 1's behaviour, kept).
 - **Activating a pinned window by id or Alt-Tab while a scratchpad is shown hides the
@@ -604,7 +606,9 @@ Decisions taken while building stage 2:
   counts for nothing and the next refresh drops it; the swipe's end has a hook so that a second
   swipe back within the same event batch cannot revive it.
 - A column-only action with a pinned window focused does nothing (the layer has no columns):
-  it never reaches the columns under it. `set-column-width`, `move-column-left/right`,
+  it never reaches the columns under it. (`focus-column-first/last` and
+  `focus-window-top/bottom` are not column-only: upstream gives them a meaning among floating
+  windows, so they focus the leftmost, rightmost, topmost or bottommost pinned window.) `set-column-width`, `move-column-left/right`,
   `center-column` and the like act on the pinned window, since upstream gives them a meaning for
   a floating window.
 - `move-workspace-up/down` with a pinned window focused hands the focus to the workspace:
@@ -634,6 +638,34 @@ Decisions taken while building stage 1:
   `move-window-to-scratchpad` unpin.
 - Output removal merges the monitor's pinned windows into the primary monitor's layer (bottom to
   top, so the stacking order survives; positions are a share of the working area).
+
+**Review round of 2026-12-12** (Codex and Antigravity on `3b855e21..cf6d266a`; each fix has a
+test that failed before it; mechanics in NIRI_NOTES.md § Pinned layer hook map and § The
+open-pinned rule):
+- **at most one focus ring per monitor**: a pinned window without the focus drew a ring in the
+  inactive colour for good, and the window under a focused pinned window kept its inactive
+  ring. `Monitor::nuri_focus_rings()` decides both; the existing hook line in
+  `render_workspaces()` now shadows `focus_ring` with what `nuri_render_scratchpads()` returns;
+- a **dialog that asks for the focus** (`open-focused true` or an activation token) comes above
+  the other pinned windows, not only above its parent, which may be covered;
+- a **drop on another monitor** whose first pointer motion was already there makes that monitor
+  the focused one (upstream only focuses an output when the drag crosses to it);
+- **`open-pinned` with `open-on-workspace`**: the named workspace no longer picks the monitor
+  of a window that opens pinned; a window that asks for fullscreen or maximize between its
+  first configure and its map opens on the named workspace; one that leaves fullscreen in that
+  time opens pinned on the right monitor. All fork-side, no new line in `src/handlers/`;
+- **`focus-tiling` and the switch action over a workspace with nowhere to go** leave the focus
+  on the pinned window instead of on no window;
+- **`toggle-window-pinned --id`**: unpinning a window that did not have the focus leaves the
+  focus where it was (it took it, also from another pinned window), and the pointer is warped
+  only when the focus changed or the toggled window is the focused one;
+- **`workspace-auto-back-and-forth`**: `focus-workspace <current>` without a previous
+  workspace gives the focus back to the workspace, as without the option;
+- a window dropped after the **overview opened during its drag** lands where the pointer
+  holds it at full size;
+- docs: `focus-column-first/last` and `focus-window-top/bottom`, and three new known limits
+  (the insert hint in the overview during a drag, `empty-workspace-above-first`, the monitor
+  of an `open-pinned` + `open-on-workspace` window picked at the map).
 
 Known limits: see the user page. Not checked by eye yet: the stacking above a fullscreen window
 and under the scratchpad's dim, the close animation of the last pinned window, the overview, the

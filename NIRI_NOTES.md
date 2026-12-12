@@ -346,7 +346,7 @@ The second review round (2026-12-12, Codex and Antigravity on the whole branch) 
 | Function | Hook | Class |
 |---|---|---|
 | `src/handlers/xdg_shell.rs`: the same five places (the rule hook, replaced: still one statement each, now three lines) | `Layout::nuri_ws_configure(&toplevel, output, rules, ws, normal)` (was `nuri_scratch_configure_ws`), directly or through `nuri_ws_initial` / `nuri_ws_unmaximize`: the workspace the window will really open on, in the order the map follows: next to its parent (a parent in a scratchpad, shown or hidden: that scratchpad; a parent on a workspace: upstream's choice, and the rule does not apply), then the rule, then upstream's choice | rule |
-| `monitor.rs`: `switch_workspace_auto_back_and_forth` (a prologue after the clamp) | `Monitor::nuri_scratch_hide_on_current_workspace()`: with `workspace-auto-back-and-forth`, `focus-workspace <the current one>` under a shown scratchpad hides it and stays (upstream jumped to the previous workspace, or did nothing without one) | routing |
+| `monitor.rs`: `switch_workspace_auto_back_and_forth` (a prologue after the clamp) | `Monitor::nuri_scratch_hide_on_current_workspace()`: with `workspace-auto-back-and-forth`, `focus-workspace <the current one>` under a shown scratchpad hides it and stays (upstream jumped to the previous workspace, or did nothing without one). Also, since the pinned review of 2026-12-12: without a previous workspace it takes the keyboard focus from the pinned layer (upstream does nothing there, while `switch_workspace()` to the same index, without the option, goes through `activate_workspace` and drops it) | routing |
 | `mod.rs`: `interactive_move_update`, the `Moving` branch (one line after `ws_id` is computed) | `Layout::nuri_scratch_insert_ws_id()`: over a shown scratchpad the drop target is the scratchpad, so a tile dragged inside a scratchpad with a `layout { }` override keeps it (`Monitor::insert_position()`, not hooked, names the workspace underneath) | drag |
 | `src/niri.rs`: `contents_under`, the `layer_surface_under` closure (one line where it handles the background and bottom layers) | `Monitor::nuri_scratch_layer_under_backdrop(popup)?`: no background or bottom layer surface under a shown scratchpad (their pop-ups stay) | input |
 | `src/input/mod.rs`: `on_touch_down` and `on_tablet_tool_tip` (the existing hooks, now one line each: the contents are only read) | `Niri::nuri_scratch_backdrop_tap(&under, …)` | input |
@@ -865,7 +865,8 @@ its own; the rest is shared with the scratchpads, one copy each:
 | `Pinned::refresh` (`src/layout/pinned.rs`) | the per-workspace loop of `Layout::refresh`, with `is_active` and `is_focused` true only while the layer has the keyboard focus on the active monitor |
 | `Layout::nuri_ws_initial` (`src/layout/scratchpad.rs`) | the fullscreen and maximized conditions of `send_initial_configure()` |
 | `Monitor::nuri_render_pinned` (`pinned_layer.rs`) | no copy of its own: it calls `nuri_render_scratchpad_contents` at the output's origin without a crop (the layer has no scrolling column and the insert hint never names it, so only the two floating passes draw) |
-| `Monitor::nuri_pinned_drop` (`pinned_layer.rs`) | no copy of its own: `nuri_drop_floating` |
+| `Monitor::nuri_pinned_drop` (`pinned_layer.rs`) | no copy of its own: `nuri_drop_floating`, at `tile_render_location(1.)` since the layer is drawn at zoom 1 (upstream's drop uses the overview zoom, which put a window dropped after the overview opened mid-drag at the corner of its zoomed-out image). Returns whether the layer took the focus, and `nuri_pinned_move_end()` then makes the monitor the active one, as the scratchpad drop does: upstream's `interactive_move_update()` only calls `focus_output` when the output changes during the drag, not when the first motion is already on another output |
+| `Monitor::nuri_focus_rings` (`pinned_layer.rs`) | no copy: the two `focus_ring` booleans of a monitor, one for the pinned layer and one for the workspaces. `Monitor::nuri_render_scratchpads()` returns the workspaces' one and the hook line in `render_workspaces()` shadows `focus_ring` with it (`let focus_ring = self.nuri_render_scratchpads(…)`), so upstream's passes below draw no ring under a focused pinned window. Needed because `Workspace::render_floating()` draws the ring of the floating space's active window whenever `floating_is_active()`, which is always true for a floating-only workspace: an unfocused pinned window had a ring in the inactive colour for good. `update_render_elements()` only picks colours; whether a ring is drawn at all is decided at render |
 | `Layout::nuri_pinned_add_window`, `nuri_pinned_add_by_rule` (`src/layout/pinned.rs`) | no copy of their own: `Workspace::nuri_add_new_window` |
 | `Layout::nuri_pinned_move_begin` | no copy of its own: it feeds `nuri_scratch_interactive_move_begin`, which holds the copy of `Layout::interactive_move_begin` |
 
@@ -970,6 +971,23 @@ call broader fork functions.
   the layout's holder, set from the config (`config_opens_pinned()`), and
   `Layout::nuri_pinned_ensure_for_rule()` at `update_config` and after `add_output` /
   `remove_output` (inside `nuri_scratch_attach_waiting`).
+- **`open-on-workspace` beside `open-pinned`** (review of 2026-12-12, no new hook). Upstream
+  picks the monitor of the named workspace first, before `open-on-output`, and saves the
+  workspace's name from the workspace the window is sized for. Both are wrong for a window
+  that opens pinned, and the saved output cannot be trusted either way: a window that was
+  normal at its first configure has the named workspace's monitor as `output` and no
+  `workspace_name` (the pinned layer has none); one that was fullscreen then and no longer is
+  has both. So the fork side works both out again, in the same two functions at every
+  configure and at the map: `Layout::nuri_pinned_rule_output()` (for a rule with
+  `open-on-workspace`: `open-on-output`, else the active monitor, as upstream without that
+  rule; otherwise the saved output) feeds `nuri_pinned_rule_workspace()` and
+  `nuri_pinned_rule_target()`, and `nuri_pinned_rule_named_workspace()` answers the named
+  workspace for an `open-pinned` window that will be fullscreen or maximized
+  (`nuri_ws_configure()` prefers it to upstream's `ws`, `nuri_rule_target()` uses it when
+  upstream has no `workspace_id`). The price: the monitor is picked when the window shows, so
+  a focus change between the first configure and the map sizes it for the other monitor's
+  layer. **A test of this needs the named workspace not to be the active one of its output**,
+  or a window that merely lands on that output gets there by accident.
 - **Upstream's focus rule for a new window** is `Workspace::add_tile`:
   `activate.map_smart(|| !self.is_active_pending_fullscreen())`, and only `Yes` switches the
   monitor (`activate.map_smart(|| false)` in `Layout::add_window`). `nuri_pinned_add_by_rule()`
@@ -1060,8 +1078,11 @@ What it taught:
 
 At every sync, for stage 2: `grep -n 'active_workspace_idx = ' src/layout/monitor.rs src/layout/mod.rs`
 and check that each write is either behind `activate_workspace_with_anim_config`, the gesture
-end, or harmless with a stale focus id (cleanup, insertion and removal of workspaces, which
-keep the same workspace active); and re-read the callers table below for new users of
+end, or harmless with a stale focus id (insertion and removal of workspaces, and
+`clean_up_workspaces()`, keep the same workspace active, with one exception: with
+`empty-workspace-above-first` and every workspace empty, the cleanup removes workspace 1 and
+makes workspace 0 the active one, so a pinned focus taken over workspace 1 is dropped at the
+next refresh; a known limit in the feature page); and re-read the callers table below for new users of
 `active_workspace()` that act on the workspace and not on the focused window.
 
 ### Stage 2 analysis: keyboard focus for pinned windows

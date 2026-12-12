@@ -10,7 +10,7 @@ use smithay::utils::Point;
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::client::ClientId;
-use super::nuri_scratchpad::{create_window, fixture};
+use super::nuri_scratchpad::{create_window, fixture, pointer_location};
 use super::*;
 use crate::layout::LayoutElement as _;
 use crate::niri::KeyboardFocus;
@@ -79,6 +79,41 @@ fn toggle(f: &mut Fixture, id: Option<u64>) {
         None => Action::ToggleWindowPinned,
     };
     f.niri_state().do_action(action, false, InputTime::now());
+}
+
+#[test]
+fn toggling_by_id_warps_the_pointer_only_when_the_focus_changed() {
+    let config = format!("{CONFIG}\ninput {{ warp-mouse-to-focus; }}");
+    let (mut f, id) = fixture(&config);
+    let (_, _, a) = open(&mut f, id);
+    let (_, _, b) = open(&mut f, id);
+    assert_eq!(keyboard_window(&mut f, id), Some(b));
+    // The pointer is outside both windows, in the gap at the bottom right corner.
+    let pointer = Point::from((1915., 1075.));
+    f.niri_state().move_cursor(pointer);
+    assert_eq!(pointer_location(&mut f), pointer);
+
+    // A window that is not focused, pinned and unpinned by id: the focus does not change, so
+    // the pointer stays (like upstream's move-window-to-workspace by id).
+    toggle(&mut f, Some(a));
+    assert_eq!(pinned_ids(&mut f), [a]);
+    assert_eq!(keyboard_window(&mut f, id), Some(b));
+    assert_eq!(pointer_location(&mut f), pointer);
+    toggle(&mut f, Some(a));
+    assert!(pinned_ids(&mut f).is_empty());
+    assert_eq!(keyboard_window(&mut f, id), Some(b));
+    assert_eq!(pointer_location(&mut f), pointer);
+
+    // The focused window: it keeps the focus in its new place, and the pointer follows it.
+    toggle(&mut f, Some(b));
+    assert_eq!(pinned_ids(&mut f), [b]);
+    assert_ne!(pointer_location(&mut f), pointer);
+
+    // Without an id it is the focused window by definition.
+    f.niri_state().move_cursor(pointer);
+    toggle(&mut f, None);
+    assert!(pinned_ids(&mut f).is_empty());
+    assert_ne!(pointer_location(&mut f), pointer);
 }
 
 /// The niri id of the window that has the keyboard.
@@ -185,11 +220,11 @@ fn the_bind_toggles_the_focused_window() {
     assert_eq!(pinned_ids(&mut f), [a, b]);
     assert_eq!(keyboard_window(&mut f, id), Some(a));
 
-    // By id, as over IPC: a window that is not the focused one is unpinned and focused,
-    // pinned again without the focus.
+    // By id, as over IPC: a window that is not the focused one is unpinned and pinned without
+    // the focus, which stays where it is; the focused one keeps it.
     toggle(&mut f, Some(b));
     assert_eq!(pinned_ids(&mut f), [a]);
-    assert_eq!(keyboard_window(&mut f, id), Some(b));
+    assert_eq!(keyboard_window(&mut f, id), Some(a));
     toggle(&mut f, Some(a));
     assert!(pinned_ids(&mut f).is_empty());
     assert_eq!(keyboard_window(&mut f, id), Some(a));
@@ -845,6 +880,174 @@ fn the_rule_and_the_other_rules() {
         assert_eq!(ws.name().map(String::as_str), Some("named"));
     }
     assert_eq!(pinned_on(&mut f, 1), [named, tiled_pip]);
+}
+
+const NAMED_CONFIG: &str = r#"
+workspace "chat" {
+    open-on-output "headless-2"
+}
+
+window-rule {
+    match title="^chat"
+    open-pinned true
+    open-on-workspace "chat"
+    default-column-width { fixed 320; }
+    default-window-height { fixed 180; }
+}
+
+window-rule {
+    match title="^chat-out$"
+    open-on-output "headless-1"
+}
+"#;
+
+#[test]
+fn the_rule_with_a_named_workspace_on_another_output() {
+    // The named workspace is on output 2, which is smaller, so a configure for the wrong
+    // output shows. Where it opens: pinned on output 1 or 2, or on the named workspace.
+    #[derive(Debug, PartialEq, Clone, Copy)]
+    enum Opens {
+        Pinned(u8),
+        Named,
+    }
+    // The name, the title, the focused output, the requests before the first commit and after
+    // the first configure, the last configure and where it opens.
+    type Case = (
+        &'static str,
+        &'static str,
+        u8,
+        Option<Request>,
+        &'static [Request],
+        &'static str,
+        Opens,
+    );
+    let pinned_1 = "size: 320 × 180, bounds: 1920 × 1080, states: []";
+    let cases: &[Case] = &[
+        // open-on-workspace does not choose the monitor of a window that opens pinned: the
+        // focused output, or the one open-on-output names.
+        ("normal", "chat", 1, None, &[], pinned_1, Opens::Pinned(1)),
+        (
+            "normal, from the output of the named workspace",
+            "chat",
+            2,
+            None,
+            &[],
+            "size: 320 × 180, bounds: 1280 × 720, states: []",
+            Opens::Pinned(2),
+        ),
+        ("with open-on-output", "chat-out", 2, None, &[], pinned_1, Opens::Pinned(1)),
+        // Fullscreen or maximized it opens on the named workspace, also when it asks late.
+        (
+            "fullscreen from the start",
+            "chat",
+            1,
+            Some(|w| w.set_fullscreen(None)),
+            &[],
+            "size: 1280 × 720, bounds: 1280 × 720, states: [Fullscreen]",
+            Opens::Named,
+        ),
+        (
+            "fullscreen before the map",
+            "chat",
+            1,
+            None,
+            &[|w| w.set_fullscreen(None)],
+            "size: 1280 × 720, bounds: 1248 × 688, states: [Fullscreen]",
+            Opens::Named,
+        ),
+        (
+            "maximized before the map",
+            "chat",
+            1,
+            None,
+            &[|w| w.set_maximized()],
+            "size: 1280 × 720, bounds: 1248 × 688, states: [Maximized]",
+            Opens::Named,
+        ),
+        (
+            "fullscreen before the map, with open-on-output",
+            "chat-out",
+            2,
+            None,
+            &[|w| w.set_fullscreen(None)],
+            "size: 1280 × 720, bounds: 1248 × 688, states: [Fullscreen]",
+            Opens::Named,
+        ),
+        // And back to normal before the map: pinned, on the output a normal one opens on.
+        (
+            "fullscreen from the start and back",
+            "chat",
+            1,
+            Some(|w| w.set_fullscreen(None)),
+            &[|w| w.unset_fullscreen()],
+            pinned_1,
+            Opens::Pinned(1),
+        ),
+        (
+            "maximized from the start and back",
+            "chat",
+            1,
+            Some(|w| w.set_maximized()),
+            &[|w| w.unset_maximized()],
+            pinned_1,
+            Opens::Pinned(1),
+        ),
+        (
+            "fullscreen before the map and back",
+            "chat",
+            1,
+            None,
+            &[|w| w.set_fullscreen(None), |w| w.unset_fullscreen()],
+            pinned_1,
+            Opens::Pinned(1),
+        ),
+        (
+            "fullscreen from the start and back, with open-on-output",
+            "chat-out",
+            2,
+            Some(|w| w.set_fullscreen(None)),
+            &[|w| w.unset_fullscreen()],
+            pinned_1,
+            Opens::Pinned(1),
+        ),
+    ];
+
+    // Every case runs, so that a failure names all the wrong ones.
+    let mut wrong = Vec::new();
+    for (name, title, focused, before, after, expected, opens) in cases {
+        let (mut f, id) = fixture(NAMED_CONFIG);
+        f.add_output(2, (1280, 720));
+        let (output1, output2) = (f.niri_output(1), f.niri_output(2));
+        let named_on = (f.niri().layout.monitor_for_workspace("chat")).map(|mon| mon.output());
+        assert_eq!(named_on, Some(&output2));
+        // The named workspace is not the active one of its output, so a window that lands
+        // on that output without the name does not get there by accident.
+        f.niri_focus_output(2);
+        f.niri().layout.switch_workspace_down();
+        f.niri_focus_output(*focused);
+
+        let (surface, configure) = create_with(&mut f, id, title, *before, after);
+        if configure != *expected {
+            wrong.push(format!("{name}: configure {configure}"));
+        }
+        let (win, _) = map_new(&mut f, id, &surface);
+        let layout = &f.niri().layout;
+        let named = (layout.workspaces())
+            .find(|(_, _, ws)| ws.windows().any(|m| m.id().get() == win))
+            .map(|(_, _, ws)| ws.name().map(String::as_str) == Some("chat"));
+        let opened = match named {
+            Some(true) => Some(Opens::Named),
+            Some(false) => None,
+            None => [(1, &output1), (2, &output2)].into_iter().find_map(|(n, output)| {
+                let ws = layout.monitor_for_output(output)?.nuri_pinned()?;
+                ws.windows().any(|m| m.id().get() == win).then_some(Opens::Pinned(n))
+            }),
+        };
+        if opened != Some(*opens) {
+            wrong.push(format!("{name}: opened {opened:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]

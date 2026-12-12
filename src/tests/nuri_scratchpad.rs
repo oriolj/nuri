@@ -330,7 +330,7 @@ fn window_ids(f: &mut Fixture) -> Vec<u64> {
     ids
 }
 
-fn pointer_location(f: &mut Fixture) -> Point<f64, smithay::utils::Logical> {
+pub(super) fn pointer_location(f: &mut Fixture) -> Point<f64, smithay::utils::Logical> {
     f.niri().seat.get_pointer().unwrap().current_location()
 }
 

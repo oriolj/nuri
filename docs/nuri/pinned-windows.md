@@ -49,7 +49,7 @@ The unpinned window lands on the current workspace of its monitor, floating, in 
 The bind always acts on the focused window; where the pointer is does not matter.
 
 Over IPC the action takes a window id and toggles that window.
-A window that is not the focused one is pinned without the focus; unpinned this way it becomes the focused window of its workspace (the focused monitor does not change):
+A window that is not the focused one is pinned or unpinned without the focus: the focus stays where it was (also on another pinned window), and the pointer is not warped. The focused window of its monitor keeps the focus, in its new place:
 
 ```sh
 nuri msg action toggle-window-pinned --id 12
@@ -94,7 +94,7 @@ While a scratchpad is shown, pinned windows are under its dim backdrop and get n
 ### Keyboard focus
 
 A pinned window can have the keyboard focus like any window: you can type into a pinned notes window or a chat.
-While it has it, it is the only window that draws the active focus ring and the only one whose application is told it is active; the window of the workspace under it keeps its place as that workspace's selection and gets the focus back when the pinned window gives it up.
+While it has it, it is the only window of its monitor that draws a focus ring and the only one whose application is told it is active; a pinned window without the focus draws no ring at all (a picture-in-picture window stays clean); the window of the workspace under it keeps its place as that workspace's selection and gets the focus back when the pinned window gives it up.
 
 The focus goes **to** a pinned window when:
 
@@ -103,7 +103,7 @@ The focus goes **to** a pinned window when:
 - you pick it in Alt-Tab (it is listed once, on its monitor, and counts as a window of the current workspace there) or with `focus-window --id`; its monitor becomes the focused one and the workspace does not change;
 - you press `focus-floating` or `switch-focus-between-floating-and-tiling` on a workspace that has no floating window of its own: the focus goes to the pinned window that had it last;
 - a dialog of the focused pinned window opens (it opens pinned, see below);
-- you drop a pinned window after dragging it.
+- you drop a pinned window after dragging it; dropped on another monitor, that monitor becomes the focused one (not in the overview).
 
 The focus goes **back to the workspace** when:
 
@@ -112,7 +112,8 @@ The focus goes **back to the workspace** when:
 - a new window opens and takes the focus (new windows open on the workspace, never pinned); a dialog of a window of the workspace does not take it, since its parent does not have it, unless it has `open-focused true` or an activation token;
 - a scratchpad is shown, or the overview opens;
 - the last pinned window is closed, unpinned or moved away (with other pinned windows left, the focus goes to the next one);
-- you press `focus-tiling` or `switch-focus-between-floating-and-tiling`: the way out by keyboard.
+- you press `focus-tiling` or `switch-focus-between-floating-and-tiling`: the way out by keyboard. `focus-tiling` leaves only if the workspace has a tiled window; the switch action leaves if the workspace has any window (a tiled one first, else its floating one). Over a workspace with nowhere to go the focus stays on the pinned window, so that there is always a focused window;
+- you press `focus-workspace` with the index of the current workspace (with `workspace-auto-back-and-forth` and a previous workspace, that goes to the previous workspace instead, as always).
 
 With a pinned window focused, the actions for the focused window act on it:
 
@@ -121,7 +122,8 @@ With a pinned window focused, the actions for the focused window act on it:
 | `close-window`, `toggle-window-rule-opacity`, `set-dynamic-cast-window`, screenshots of the window | that window |
 | `set-window-width`, `set-window-height`, `set-column-width`, `switch-preset-*`, `move-floating-window`, `center-window`, `move-column-left/right`, `move-window-up/down` | resize or move it, as for a floating window of a workspace |
 | `focus-window-up/down`, `focus-column-left/right` | move the focus among the pinned windows by position, as among floating windows |
-| the column actions that mean nothing for a floating window (`consume-or-expel-window-*`, `toggle-column-tabbed-display`, `maximize-column`, `focus-column-first`, …) | nothing; they never reach the columns under it |
+| `focus-column-first/last`, `focus-window-top/bottom` | focus the leftmost, rightmost, topmost or bottommost pinned window, as among floating windows; the `-or-` variants (`focus-column-right-or-first`, `focus-window-down-or-top`, …) wrap around among the pinned windows the same way |
+| the column actions that mean nothing for a floating window (`consume-or-expel-window-*`, `toggle-column-tabbed-display`, `maximize-column`, `focus-column <index>`, …) | nothing; they never reach the columns under it |
 | `toggle-window-floating`, `move-window-to-tiling`, `fullscreen-window`, `maximize-window-to-edges` | unpinned first, then carried out on the current workspace, still focused |
 | `move-window-to-workspace*`, `move-column-to-workspace*` | unpinned and moved there, and the focus follows it |
 | `move-window-to-monitor*`, `move-column-to-monitor*` | stays pinned, on the other monitor, still focused |
@@ -153,9 +155,9 @@ The pinned layer holds floating windows only; it never has columns.
 - It implies floating: the window opens floating whatever `open-floating` says, and stays a floating window when you unpin it.
 - It is looked at once, when the window opens. A window that starts to match later (its title changes) is not pinned, and one that stops matching stays pinned.
 - `open-on-output` picks the monitor; without it, the focused monitor. `default-floating-position`, `default-column-width` and `default-window-height` place and size it as they do a floating window, relative to the whole working area of the monitor.
-- `open-on-workspace` is ignored: a pinned window is on no workspace.
+- `open-on-workspace` is ignored: a pinned window is on no workspace. It does not pick the monitor either: with the named workspace on another monitor, the window still opens pinned on the focused monitor or the one `open-on-output` names.
 - `open-in-scratchpad` wins: with both, the window opens in the scratchpad, not pinned.
-- A window that opens fullscreen or maximized (by `open-fullscreen`, `open-maximized-to-edges` or its own request before it shows) opens on the workspace, not pinned; `open-on-workspace` then counts as usual. It is a floating window once it leaves fullscreen, and `toggle-window-pinned` pins it then.
+- A window that opens fullscreen or maximized (by `open-fullscreen`, `open-maximized-to-edges` or its own request before it shows) opens on the workspace, not pinned; `open-on-workspace` then counts as usual, also when the window asks for fullscreen between its first configure and its first frame (and one that leaves fullscreen again in that time opens pinned). It is a floating window once it leaves fullscreen, and `toggle-window-pinned` pins it then.
 - A window with a parent (a dialog) follows its parent as always: next to it on the parent's workspace, or pinned above a pinned parent. The rule does not pin the dialog of a window that is not pinned.
 - `open-pinned false` in a later rule turns it off for the windows that rule matches, as with any rule property.
 
@@ -181,7 +183,7 @@ A dialog or other child window of a pinned window would be hidden behind its par
 - a child that opens tiled (`open-floating false`), fullscreen or maximized opens on the current workspace of the parent's monitor (or the scratchpad shown there), and the parent stays pinned. Its first configure is sized for that place.
 
 A pinned dialog takes the focus when its parent has it, as a dialog of a focused window does anywhere.
-With `open-focused true` or an activation token it always takes it (not in the overview), and its monitor becomes the focused one.
+With `open-focused true` or an activation token it always takes it (not in the overview), its monitor becomes the focused one, and it comes above the other pinned windows, so that it is not hidden under one that covers its parent. A dialog that does not take the focus stays right above its parent.
 
 ### Monitors
 
@@ -206,11 +208,13 @@ The Arch `niri msg` does not know the action; use `nuri msg`.
 - In the overview a pinned window does not take the keyboard focus, and opening the overview hands the focus to the workspace.
 - `move-workspace-up/down` with a pinned window focused hands the focus to the workspace (upstream re-activates the workspace it moves).
 - A drag-and-drop held over a pinned window does not focus it (it does for a window of a workspace).
-- A pinned window cannot be dragged from the overview.
+- A pinned window cannot be dragged from the overview. If the overview opens in the middle of a drag of a pinned window, the workspace insert hint is shown as for any dragged window, although the drop pins it again (where the pointer holds it, at full size).
+- With `empty-workspace-above-first`, closing the last window of the workspaces while a pinned window has the focus can remove the empty workspaces around the current one; the focus then goes back to the workspace, which is empty.
+- A rule with both `open-pinned` and `open-on-workspace` picks the monitor when the window shows, not at its first configure: if the focused monitor changes in between, the window was sized for the other monitor's pinned layer.
 - After a monitor is disconnected, its pinned windows stay on the primary monitor.
 - A tiled child of a pinned window opens on the current workspace of the parent's monitor, with the default column width even on a workspace that has its own layout config.
 - A window pinned on the last workspace leaves that workspace empty: if it was the only window, that workspace is the empty last one from then on.
-- Not checked by an automated test, since the tests have no renderer: what reaches the screen (above a fullscreen window, under the scratchpad's dim, the close animation of the last pinned window, standing still in the overview). Which window draws the active ring is tested through the ring's color state, not through pixels. Check by eye.
+- Not checked by an automated test, since the tests have no renderer: what reaches the screen (above a fullscreen window, under the scratchpad's dim, the close animation of the last pinned window, standing still in the overview). Which window draws a focus ring is tested through the decision the renderer is given and the ring's color state, not through pixels. Check by eye.
 
 ### Code
 

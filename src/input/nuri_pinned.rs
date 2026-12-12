@@ -20,9 +20,15 @@ impl State {
             _ => return,
         };
 
+        let old_focus = self.niri.layout.focus().map(|win| win.window.clone());
         if self.niri.layout.toggle_window_pinned(window.as_ref()) {
-            // The focus stays on the window; by id, it may have moved to the unpinned one.
-            self.maybe_warp_cursor_to_focus();
+            // As MoveWindowToScratchpadById: only if the focus changed or the focused window is
+            // the one that moved (without an id it always is). Another window toggled by id
+            // leaves the focus, and so the pointer, alone.
+            let new_focus = self.niri.layout.focus().map(|win| win.window.clone());
+            if new_focus != old_focus || window.is_none() || new_focus == window {
+                self.maybe_warp_cursor_to_focus();
+            }
         }
         // FIXME: granular
         self.niri.queue_redraw_all();

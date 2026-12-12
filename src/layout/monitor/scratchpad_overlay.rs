@@ -184,16 +184,19 @@ impl<W: LayoutElement> Monitor<W> {
     }
 
     /// Hook of `Monitor::render_workspaces()`: the scratchpads on screen, topmost first, then the
-    /// dim backdrop over the workspaces. Without those drawn above the top layer.
+    /// dim backdrop over the workspaces. Without those drawn above the top layer. Returns the
+    /// `focus_ring` for the workspaces, which do not draw one under a focused pinned window.
     pub(super) fn nuri_render_scratchpads<R: NiriRenderer>(
         &self,
         mut ctx: RenderCtx<R>,
         focus_ring: bool,
         push: &mut dyn FnMut(MonitorRenderElement<R>),
-    ) {
+    ) -> bool {
         // nuri(pinned): then the pinned windows, under the dim backdrop and above the workspaces.
         self.nuri_render_scratchpads_and_backdrop(ctx.r(), focus_ring, push);
-        self.nuri_render_pinned(ctx.r(), focus_ring, push);
+        let rings = self.nuri_focus_rings(focus_ring);
+        self.nuri_render_pinned(ctx.r(), rings.pinned, push);
+        rings.workspaces
     }
 
     fn nuri_render_scratchpads_and_backdrop<R: NiriRenderer>(

@@ -99,12 +99,14 @@ fn pin(id: usize) -> Op {
 }
 
 /// Pins a window of the layout, and leaves the keyboard focus on the workspaces (pinning the
-/// focused window keeps it focused).
+/// focused window keeps it focused) if the active one has a tiled window to take it.
 fn seed(layout: &mut Layout<TestWindow>, id: usize) {
     assert!(!layout.nuri_pinned_has_window(&id));
     check_ops_on_layout(layout, [pin(id), Op::FocusTiling]);
     assert!(layout.nuri_pinned_has_window(&id));
-    assert!(!pinned_focused(layout));
+    let has_tiled = (layout.active_monitor_ref())
+        .is_some_and(|mon| !mon.active_workspace_ref().scrolling().is_empty());
+    assert!(!has_tiled || !pinned_focused(layout));
 }
 
 /// Whether the pinned layer of the active monitor has the keyboard focus.
@@ -1013,6 +1015,33 @@ fn active_rings(layout: &mut Layout<TestWindow>) -> Vec<usize> {
 }
 
 #[test]
+fn at_most_one_focus_ring_is_drawn_per_monitor() {
+    // (the pinned layer draws one, the workspaces draw one), given the `focus_ring` that
+    // `Monitor::render_workspaces()` is called with.
+    let rings = |layout: &Layout<TestWindow>, focus_ring: bool| {
+        let mon = layout.active_monitor_ref().unwrap();
+        let rings = mon.nuri_focus_rings(focus_ring);
+        (rings.pinned, rings.workspaces)
+    };
+
+    // A pinned window without the focus draws none, although it is the active window of its
+    // layer (a picture-in-picture window would have a ring in the inactive colour for good).
+    let layout = pinned_at_40_60();
+    assert!(!pinned_focused(&layout));
+    assert_eq!(rings(&layout, true), (false, true));
+    assert_eq!(rings(&layout, false), (false, false));
+
+    // With the focus it does, and the window of the workspace under it draws none.
+    let mut layout = focused_pinned();
+    assert_eq!(rings(&layout, true), (true, false));
+    assert_eq!(rings(&layout, false), (false, false));
+
+    // Under a shown scratchpad the workspace is drawn as it was.
+    check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1), Op::CompleteAnimations]);
+    assert_eq!(rings(&layout, true), (false, true));
+}
+
+#[test]
 fn one_active_ring_and_one_activated_client() {
     let mut layout = pinned_at_40_60();
     check_ops_on_layout(
@@ -1631,6 +1660,17 @@ fn the_focus_leaves_the_layer() {
             |l| assert_eq!(focus_id(l), Some(3)),
         ),
         (
+            "switch-focus over a workspace with floating windows only: its floating window",
+            vec![
+                Op::CloseWindow(1),
+                Op::CloseWindow(3),
+                add_floating(4),
+                Op::FocusWindow(2),
+                Op::SwitchFocusFloatingTiling,
+            ],
+            |l| assert_eq!(focus_id(l), Some(4)),
+        ),
+        (
             "focus-tiling, the same",
             vec![add_floating(4), Op::FocusWindow(2), Op::FocusTiling],
             |l| assert_eq!(focus_id(l), Some(3)),
@@ -1649,6 +1689,25 @@ fn the_focus_leaves_the_layer() {
             "focus-workspace with the index of the current one",
             vec![Op::FocusWorkspace(0)],
             |l| assert_eq!(focus_id(l), Some(3)),
+        ),
+        (
+            "focus-workspace with the index of the current one, as workspace-auto-back-and-forth \
+             does it without a previous workspace",
+            vec![Op::FocusWorkspaceAutoBackAndForth(0)],
+            |l| assert_eq!(focus_id(l), Some(3)),
+        ),
+        (
+            "the same with a previous workspace: it goes there",
+            vec![
+                Op::FocusWorkspaceDown,
+                Op::FocusWorkspaceUp,
+                Op::FocusWindow(2),
+                Op::FocusWorkspaceAutoBackAndForth(0),
+            ],
+            |l| {
+                assert_eq!(l.monitors().next().unwrap().active_workspace_idx(), 1);
+                assert_eq!(focus_id(l), None);
+            },
         ),
         (
             "a swipe that ends on another workspace",
@@ -1847,6 +1906,29 @@ fn the_focus_leaves_the_layer() {
             "the focus going to another monitor and back",
             vec![Op::FocusOutput(2), Op::FocusOutput(1)],
         ),
+        // Nowhere to go: the focus would be on no window.
+        (
+            "focus-tiling over an empty workspace",
+            vec![Op::CloseWindow(1), Op::CloseWindow(3), Op::FocusTiling],
+        ),
+        (
+            "switch-focus over an empty workspace",
+            vec![
+                Op::CloseWindow(1),
+                Op::CloseWindow(3),
+                Op::SwitchFocusFloatingTiling,
+            ],
+        ),
+        (
+            "focus-tiling over a workspace with floating windows only",
+            vec![
+                Op::CloseWindow(1),
+                Op::CloseWindow(3),
+                add_floating(4),
+                Op::FocusWindow(2),
+                Op::FocusTiling,
+            ],
+        ),
     ];
     for (name, ops) in staying {
         eprintln!("case: {name}");
@@ -2043,6 +2125,33 @@ fn dragging_keeps_it_pinned() {
     assert_eq!(pinned(&layout), [pinned_on(2, &[2])]);
     assert_eq!(pinned_pos(&layout, 2), Point::from((340., 260.)));
     assert_eq!(on_workspaces(&layout), [1]);
+    // The first motion was already on the other output, so nothing else focused it: the drop
+    // does, as the drop into a scratchpad there would.
+    check_ops_on_layout(&mut layout, [Op::Refresh { is_active: true }]);
+    assert_eq!(layout.active_output().map(|o| o.name()), Some("output2".into()));
+    assert_eq!(focus_id(&layout), Some(2));
+    assert!(pinned_focused(&layout));
+    assert_eq!(activated(&layout), [2]);
+
+    // In the overview the drop does not take the focus, and the active monitor stays.
+    let mut layout = pinned_at_40_60();
+    check_ops_on_layout(&mut layout, [Op::AddOutput(2), Op::FocusOutput(1)]);
+    check_ops_on_layout(&mut layout, drag(2, 2, (60., 100.), (360., 300.)));
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::ToggleOverview,
+            Op::CompleteAnimations,
+            Op::InteractiveMoveEnd { window: 2 },
+            Op::CompleteAnimations,
+            Op::Refresh { is_active: true },
+        ],
+    );
+    assert_eq!(pinned(&layout), [pinned_on(2, &[2])]);
+    assert_eq!(layout.active_output().map(|o| o.name()), Some("output1".into()));
+    // Where the pointer has it at full size, as the layer is drawn, not where the corner of
+    // the zoomed-out window was.
+    assert_eq!(pinned_pos(&layout, 2), Point::from((340., 260.)));
 }
 
 #[test]
@@ -2636,6 +2745,22 @@ fn a_dialog_of_a_pinned_window_that_asks_for_the_focus() {
     assert_eq!(focus_id(&layout), Some(5));
     assert!(pinned_focused(&layout));
 
+    // Its parent under another pinned window: it comes to the top, since it has the keyboard.
+    // One that does not ask stays right above its parent.
+    for (activate, order, focus) in [
+        (ActivateWindow::Yes, [5, 3, 2], 5),
+        (ActivateWindow::Smart, [3, 5, 2], 3),
+        (ActivateWindow::No, [3, 5, 2], 3),
+    ] {
+        let mut layout = pinned_at_40_60();
+        check_ops_on_layout(&mut layout, [add_floating(3), pin(3), Op::CompleteAnimations]);
+        assert_eq!(pinned(&layout), [pinned_on(1, &[3, 2])]);
+        assert_eq!(focus_id(&layout), Some(3));
+        add_dialog(&mut layout, 2, activate);
+        assert_eq!(pinned(&layout), [pinned_on(1, &order)]);
+        assert_eq!(focus_id(&layout), Some(focus));
+    }
+
     // Without asking, or asking not to be focused, it does not take the focus from another
     // window.
     for activate in [ActivateWindow::Smart, ActivateWindow::No] {
@@ -2725,6 +2850,72 @@ fn a_dialog_of_the_window_under_a_focused_pinned_window() {
     add_dialog(&mut layout, 3, ActivateWindow::Yes);
     assert_eq!(focus_id(&layout), Some(5));
     assert!(!pinned_focused(&layout));
+}
+
+#[test]
+fn first_last_top_and_bottom_focus_among_the_pinned_windows() {
+    // As among the floating windows of a workspace: by position, and never the columns.
+    let mut layout = pinned_at_40_60();
+    let at_300_300 = Op::MoveFloatingWindow {
+        id: Some(3),
+        x: PositionChange::SetFixed(300.),
+        y: PositionChange::SetFixed(300.),
+        animate: false,
+    };
+    check_ops_on_layout(&mut layout, [add_floating(3), at_300_300, pin(3)]);
+    assert_eq!(focus_id(&layout), Some(3));
+    for (op, expected) in [
+        (Op::FocusColumnFirst, 2),
+        (Op::FocusColumnLast, 3),
+        (Op::FocusWindowTop, 2),
+        (Op::FocusWindowBottom, 3),
+    ] {
+        check_ops_on_layout(&mut layout, [op.clone()]);
+        assert_eq!(focus_id(&layout), Some(expected), "{op:?}");
+        assert!(pinned_focused(&layout));
+    }
+}
+
+#[test]
+fn unpinning_by_id_leaves_the_focus_where_it_is() {
+    // As pinning by id does: only a window that had its monitor's focus keeps it.
+    let two_pinned = || {
+        let mut layout = pinned_at_40_60();
+        check_ops_on_layout(&mut layout, [add_floating(3), pin(3), Op::CompleteAnimations]);
+        assert_eq!(pinned(&layout), [pinned_on(1, &[3, 2])]);
+        assert_eq!(focus_id(&layout), Some(3));
+        layout
+    };
+
+    // The focus on another pinned window: it stays there, in the layer.
+    let mut layout = two_pinned();
+    check_ops_on_layout(&mut layout, [pin(2), Op::Refresh { is_active: true }]);
+    assert_eq!(pinned(&layout), [pinned_on(1, &[3])]);
+    assert_eq!(on_workspaces(&layout), [1, 2]);
+    assert_eq!(focus_id(&layout), Some(3));
+    assert!(pinned_focused(&layout));
+    assert_eq!(activated(&layout), [3]);
+
+    // The focus on a window of the workspace: it stays there.
+    let mut layout = two_pinned();
+    check_ops_on_layout(&mut layout, [Op::FocusWindow(1), pin(2)]);
+    assert_eq!(on_workspaces(&layout), [1, 2]);
+    assert_eq!(focus_id(&layout), Some(1));
+
+    // The focused pinned window, by id or without one: it keeps the focus on the workspace.
+    for op in [pin(3), Op::NuriToggleWindowPinned { id: None }] {
+        let mut layout = two_pinned();
+        check_ops_on_layout(&mut layout, [op]);
+        assert_eq!(pinned(&layout), [pinned_on(1, &[2])]);
+        assert_eq!(focus_id(&layout), Some(3));
+        assert!(!pinned_focused(&layout));
+    }
+
+    // On a monitor that is not the active one: that monitor's own focus decides.
+    let mut layout = two_pinned();
+    check_ops_on_layout(&mut layout, [Op::AddOutput(2), Op::FocusOutput(2), pin(3)]);
+    check_ops_on_layout(&mut layout, [Op::FocusOutput(1)]);
+    assert_eq!(focus_id(&layout), Some(3));
 }
 
 #[test]

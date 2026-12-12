@@ -51,6 +51,7 @@ use super::{
     ActivateWindow, AddWindowTarget, InteractiveMoveData, InteractiveMoveState, Layout,
     LayoutElement, MonitorSet, RemovedTile,
 };
+use crate::utils::output_matches_name;
 use crate::utils::transaction::Transaction;
 use crate::window::ResolvedWindowRules;
 
@@ -478,7 +479,8 @@ impl<W: LayoutElement> Layout<W> {
     /// The `open-pinned` window rule at a new window's configure
     /// (`nuri_ws_configure()`): the pinned layer it will open in, to size it for.
     /// `normal`: the window will be neither fullscreen nor maximized. `output`: where it was
-    /// configured to open (a rule's `open-on-output`, or the active monitor at the time).
+    /// configured to open (a rule's `open-on-output`, or the active monitor at the time; see
+    /// `nuri_pinned_rule_output()` for a rule that also has `open-on-workspace`).
     pub(super) fn nuri_pinned_rule_workspace(
         &self,
         rules: &ResolvedWindowRules,
@@ -488,12 +490,52 @@ impl<W: LayoutElement> Layout<W> {
         if !rules.nuri_open_pinned() || !normal {
             return None;
         }
+        let output = self.nuri_pinned_rule_output(rules, output);
         self.monitor_for_output(output?)?.nuri_pinned()
+    }
+
+    /// The output a window opens pinned on by the rule, `output` being the one upstream
+    /// configured it for. That one, unless the rule also has `open-on-workspace`: upstream
+    /// then picked the monitor of the named workspace, which does not choose the monitor of
+    /// a pinned window, so it is worked out again as upstream does without that rule, by
+    /// `open-on-output` and else the active monitor. At the configures and at the map alike:
+    /// the saved output cannot tell (a window that was fullscreen at its first configure and
+    /// no longer is has the named workspace's, too).
+    fn nuri_pinned_rule_output<'a>(
+        &'a self,
+        rules: &ResolvedWindowRules,
+        output: Option<&'a Output>,
+    ) -> Option<&'a Output> {
+        if rules.open_on_workspace.is_none() {
+            return output;
+        }
+        let outputs = self.nuri_monitors().iter().map(|mon| mon.output());
+        (rules.open_on_output.iter())
+            .find_map(|name| outputs.clone().find(|output| output_matches_name(output, name)))
+            .or_else(|| self.active_output())
+    }
+
+    /// With the `open-pinned` rule, the named workspace of `open-on-workspace` for a window
+    /// that opens fullscreen or maximized, so not pinned. Upstream saves that name at the
+    /// first configure from the workspace the window is sized for, and for a window that was
+    /// normal then it was the pinned layer, which has none: a window that asks for fullscreen
+    /// between its first configure and its map would lose the named workspace.
+    pub(super) fn nuri_pinned_rule_named_workspace(
+        &self,
+        rules: &ResolvedWindowRules,
+        normal: bool,
+    ) -> Option<&Workspace<W>> {
+        if !rules.nuri_open_pinned() || normal {
+            return None;
+        }
+        let name = rules.open_on_workspace.as_deref()?;
+        self.find_workspace_by_name(name).map(|(_, ws)| ws)
     }
 
     /// The `open-pinned` window rule when the window is mapped (`nuri_rule_target()`): the id
     /// of the pinned layer it opens in, for `AddWindowTarget::Workspace`; the layer of
-    /// `output`, else of the active monitor, else the one that waits without outputs.
+    /// `output` (as `nuri_pinned_rule_output()` corrects it, the same as at the configures),
+    /// else of the active monitor, else the one that waits without outputs.
     /// `Layout::add_window()` then puts the window there (`nuri_pinned_add_window()`).
     pub fn nuri_pinned_rule_target(
         &mut self,
@@ -507,6 +549,7 @@ impl<W: LayoutElement> Layout<W> {
         if matches!(self.monitor_set, MonitorSet::NoOutputs { .. }) {
             return Some(self.nuri_pinned_ensure_no_outputs().id());
         }
+        let output = self.nuri_pinned_rule_output(rules, output).cloned();
         let MonitorSet::Normal {
             monitors,
             active_monitor_idx,
@@ -516,7 +559,7 @@ impl<W: LayoutElement> Layout<W> {
             return None;
         };
         let mon_idx = output
-            .and_then(|output| monitors.iter().position(|mon| mon.output == *output))
+            .and_then(|output| monitors.iter().position(|mon| mon.output == output))
             .unwrap_or(*active_monitor_idx);
         Some(monitors[mon_idx].nuri_pinned_ensure().id())
     }
@@ -709,7 +752,8 @@ impl<W: LayoutElement> Layout<W> {
     /// Another window, pinned by id, leaves the focus where it is.
     ///
     /// Unpinning: the window lands on the active workspace of its monitor, floating, where it
-    /// is, and takes the focus there (not under a shown scratchpad).
+    /// is. The same rule for the focus: the focused window of its monitor keeps it there (not
+    /// under a shown scratchpad); another window, unpinned by id, leaves it where it is.
     pub fn toggle_window_pinned(&mut self, window: Option<&W::Id>) -> bool {
         let id = match window {
             Some(window) => window.clone(),
@@ -732,7 +776,12 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         if self.nuri_pinned_has_window(&id) {
-            return self.nuri_pinned_unpin(&id, true);
+            // As pinning: the focused window of its monitor keeps the focus, on the workspace
+            // now; another window, unpinned by id, leaves the focus where it is.
+            let was_focused = (self.nuri_monitors().iter())
+                .filter_map(|mon| mon.nuri_pinned_focused_window())
+                .any(|win| *win.id() == id);
+            return self.nuri_pinned_unpin(&id, was_focused);
         }
         self.nuri_pinned_pin(&id)
     }
@@ -919,9 +968,14 @@ impl<W: LayoutElement> Layout<W> {
 
     /// Hook of `Layout::focus_tiling()`, called first: the way out of the pinned layer. The
     /// focus goes back to the active workspace, where upstream then moves it to the tiled
-    /// windows.
+    /// windows, if it has any.
     pub(super) fn nuri_pinned_focus_tiling(&mut self) {
-        if let Some(mon) = self.active_monitor() {
+        let Some(mon) = self.active_monitor() else {
+            return;
+        };
+        // Only with a tiled window to go to: over an empty workspace, or one with floating
+        // windows only, the focus stays on the pinned window.
+        if !mon.active_workspace_ref().scrolling().is_empty() {
             mon.nuri_scratchpads.pinned_unfocus();
         }
     }
@@ -930,7 +984,8 @@ impl<W: LayoutElement> Layout<W> {
     /// to the tiled windows of the active workspace, or into it from a workspace without a
     /// floating window. Upstream's own switch that follows then has nothing to do: the layer
     /// has no tiled window, and on the way out the workspace is first told to focus its
-    /// floating windows, so that the switch lands on the tiled ones.
+    /// floating windows, so that the switch lands on the tiled ones (on a floating one if the
+    /// workspace has no tiled window).
     pub(super) fn nuri_pinned_switch_focus(&mut self) {
         let Some(mon) = self
             .active_monitor()
@@ -938,6 +993,10 @@ impl<W: LayoutElement> Layout<W> {
         else {
             return self.nuri_pinned_focus_floating();
         };
+        // Only with a window to go to: over an empty workspace the focus stays where it is.
+        if !mon.active_workspace_ref().has_windows() {
+            return;
+        }
         mon.nuri_scratchpads.pinned_unfocus();
         mon.active_workspace().focus_floating();
     }
@@ -1002,10 +1061,11 @@ impl<W: LayoutElement> Layout<W> {
         let id = window.id().clone();
         let target = WorkspaceAddWindowTarget::NextTo(parent);
         ws.nuri_add_new_window(window, target, activate, width, is_full_width, true);
-        // An activation token or `open-focused true`: focused whether its parent is or not. (A
-        // "smart" dialog of the focused window is in a layer that has the focus already.)
+        // An activation token or `open-focused true`: focused whether its parent is or not,
+        // and raised, since its parent may be under another pinned window. (A "smart" dialog
+        // of the focused window is in a layer that has the focus already.)
         if matches!(activate, ActivateWindow::Yes) {
-            self.nuri_pinned_activate_window(&id, false);
+            self.nuri_pinned_activate_window(&id, true);
         }
 
         let output = output?;
@@ -1071,7 +1131,11 @@ impl<W: LayoutElement> Layout<W> {
                 let mon_idx = (monitors.iter())
                     .position(|mon| mon.output == move_.output)
                     .unwrap_or(*active_monitor_idx);
-                monitors[mon_idx].nuri_pinned_drop(move_);
+                // As a drop into a scratchpad does: the first motion of the drag may already
+                // have been on this output, and then nothing else made it the active one.
+                if monitors[mon_idx].nuri_pinned_drop(move_) {
+                    *active_monitor_idx = mon_idx;
+                }
             }
             MonitorSet::NoOutputs { .. } => {
                 let removed = RemovedTile {

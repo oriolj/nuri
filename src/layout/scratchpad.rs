@@ -959,9 +959,22 @@ impl<W: LayoutElement> Monitor<W> {
     /// Hook of `Monitor::switch_workspace_auto_back_and_forth()`, when the target is the current
     /// workspace: with a scratchpad shown, `focus-workspace <the current one>` hides it and stays,
     /// as without `workspace-auto-back-and-forth` (where the switch to the same index hides).
-    /// Returns whether it did.
+    /// Returns whether it did. The same for the pinned layer's keyboard focus, which goes back
+    /// to the workspace, but only when there is no previous workspace to jump to (with one,
+    /// upstream's switch takes the focus from the layer anyway).
     pub(super) fn nuri_scratch_hide_on_current_workspace(&mut self, idx: usize) -> bool {
-        idx == self.active_workspace_idx && self.nuri_scratchpads.hide()
+        if idx != self.active_workspace_idx {
+            return false;
+        }
+        if self.nuri_scratchpads.hide() {
+            return true;
+        }
+        let previous = self.previous_workspace_id.and_then(|id| self.idx_of_ws(id));
+        if previous.is_none() && self.nuri_pinned_focused() {
+            self.nuri_scratchpads.pinned_unfocus();
+            return true;
+        }
+        false
     }
 
     /// Moves a scratchpad here, hidden, and returns its index in this monitor's list.
@@ -1522,7 +1535,10 @@ impl<W: LayoutElement> Layout<W> {
     ///    apply; if `ws` is the scratchpad shown over the parent's monitor, the parent's own
     ///    workspace.
     /// 2. The `open-in-scratchpad` rule.
-    /// 3. The `open-pinned` rule, for a `normal` window: the pinned layer of `output`.
+    /// 3. The `open-pinned` rule: for a `normal` window the pinned layer of `output` (not the
+    ///    named workspace's, `nuri_pinned_rule_output()`); for another one the rule's
+    ///    `open-on-workspace`, whose name upstream may not have saved
+    ///    (`nuri_pinned_rule_named_workspace()`).
     /// 4. `ws`.
     pub fn nuri_ws_configure<'a>(
         &'a self,
@@ -1543,7 +1559,8 @@ impl<W: LayoutElement> Layout<W> {
         let Some((parent, _)) = parent else {
             let by_rule = self
                 .nuri_scratch_rule_workspace(rules)
-                .or_else(|| self.nuri_pinned_rule_workspace(rules, normal, output));
+                .or_else(|| self.nuri_pinned_rule_workspace(rules, normal, output))
+                .or_else(|| self.nuri_pinned_rule_named_workspace(rules, normal));
             return by_rule.or(ws);
         };
 
@@ -1599,8 +1616,9 @@ impl<W: LayoutElement> Layout<W> {
     /// output upstream picked: where a window rule of the fork sends it. The
     /// `open-in-scratchpad` rule first (`nuri_scratch_rule_target()`), then `open-pinned`
     /// (`nuri_pinned_rule_target()`) for a window that opens neither fullscreen nor maximized;
-    /// else `workspace_id`. Upstream puts a window with a parent next to its parent before it
-    /// looks at this.
+    /// else `workspace_id`, else the named workspace of an `open-pinned` rule that upstream
+    /// did not save (`nuri_pinned_rule_named_workspace()`). Upstream puts a window with a
+    /// parent next to its parent before it looks at this.
     pub fn nuri_rule_target(
         &mut self,
         rules: &ResolvedWindowRules,
@@ -1615,7 +1633,10 @@ impl<W: LayoutElement> Layout<W> {
             !state.states.contains(xdg_toplevel::State::Fullscreen)
                 && !state.states.contains(xdg_toplevel::State::Maximized)
         });
-        self.nuri_pinned_rule_target(rules, normal, output).or(workspace_id)
+        self.nuri_pinned_rule_target(rules, normal, output).or(workspace_id).or_else(|| {
+            let named = self.nuri_pinned_rule_named_workspace(rules, normal);
+            named.map(|ws| ws.id())
+        })
     }
 
     /// Hook of `Layout::add_window()`: the scratchpad the window goes into, if any, or
