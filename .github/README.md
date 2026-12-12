@@ -25,8 +25,10 @@ Please respect upstream:
 | Feature | Status |
 |---|---|
 | Fullscreen and maximize return a window to the column it came from (niri issue [#426](https://github.com/niri-wm/niri/issues/426)) | on `master` |
-| Scratchpads: Hyprland-style special workspaces shown over the current one (niri issue [#845](https://github.com/niri-wm/niri/issues/845)) | in progress |
+| Scratchpads: Hyprland-style special workspaces shown over the current one, and a Quake-style drop-down console (niri issue [#845](https://github.com/niri-wm/niri/issues/845)) | done |
 | A tiling layout per workspace | planned |
+
+Each feature has a page that says what it does and how to configure it: [docs/nuri/](../docs/nuri/README.md).
 
 The full list, with the design of each feature and how it relates to upstream work, is in
 [ROADMAP.md](../ROADMAP.md). How the fork is maintained (one patch stack rebased onto niri every

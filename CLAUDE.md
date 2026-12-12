@@ -42,6 +42,9 @@ issue descriptions, comments and reviews must be human-written. Therefore:
   request template and `ISSUE_TEMPLATE/config.yml` replace upstream's (which forbid LLM code and
   point to niri's discussions), and `dependabot.yml` is deleted (its pull requests would fight the
   rebases). Everything in the repo is public: no credentials, and machine details stay generic.
+  **GitHub Actions are disabled in the repository's settings** (Oriol, 2026-12-12), not by deleting
+  upstream's `.github/workflows/`, which would conflict at every sync: upstream's CI was failing on
+  every push here. Tests run locally (`make test`).
 
 ## Git layout and workflow
 
@@ -184,8 +187,11 @@ env RUN_SLOW_TESTS=1 PROPTEST_CASES=200000 PROPTEST_MAX_GLOBAL_REJECTS=200000 ca
 - **New layout actions** go into the `Op` enum at the bottom of
   [src/layout/mod.rs](src/layout/mod.rs) (that enrols them in the randomized tests) and, where they
   apply, into the `every_op` arrays.
-- **New config options** go into the config parsing test and get documented in
-  [docs/wiki/](docs/wiki/) like upstream's own options, marked as nuri-only.
+- **Every nuri feature has its own page in [docs/nuri/](docs/nuri/README.md)** (Oriol, 2026-12-12):
+  what it does, how to configure it, binds, IPC, known limits. Write or update the page in the same
+  commit as the feature, and its row in the index. New config options also go into the config
+  parsing test. Upstream's wiki pages ([docs/wiki/](docs/wiki/)) get at most a one-line nuri-only
+  pointer to the feature's page, to keep the conflict surface small.
 - **Logging levels** follow upstream: `error!` only for bugs (never `unwrap()` in the compositor, a
   crash takes the whole session down), `warn!` for user or hardware problems.
 - **Formatting**: upstream formats with `cargo +nightly fmt --all`, and
