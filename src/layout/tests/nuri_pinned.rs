@@ -2043,6 +2043,84 @@ fn dragging_keeps_it_pinned() {
 }
 
 #[test]
+fn a_window_unpinned_while_a_drag_starts_is_not_pinned_again_by_the_drop() {
+    // Between the press and the first pointer motion the window is still in its layer; an
+    // action that takes it out then (a bind, IPC) must not be undone by the drop.
+    type Check = fn(&Layout<TestWindow>);
+    let cases: Vec<(&str, Op, Check)> = vec![
+        (
+            "move-window-to-workspace",
+            Op::MoveWindowToWorkspace {
+                window_id: Some(2),
+                workspace_idx: 0,
+            },
+            |l| assert!(on_workspaces(l).contains(&2)),
+        ),
+        (
+            "move-window-to-scratchpad",
+            Op::MoveWindowToScratchpad {
+                window_id: Some(2),
+                name: 1,
+                focus: false,
+            },
+            |l| assert!(l.nuri_scratch_loc_of_window(&2).is_some()),
+        ),
+        (
+            "toggle-window-floating",
+            Op::ToggleWindowFloating { id: Some(2) },
+            |l| assert!(on_workspaces(l).contains(&2)),
+        ),
+        ("fullscreen-window", Op::FullscreenWindow(2), |l| {
+            assert!(on_workspaces(l).contains(&2))
+        }),
+    ];
+    for (name, op, check) in cases {
+        let mut layout = pinned_at_40_60();
+        let [begin, update, refresh, complete] = drag(2, 1, (60., 100.), (360., 300.));
+        check_ops_on_layout(&mut layout, [begin, op]);
+        assert!(!is_pinned(&layout, 2), "{name}");
+        check_ops_on_layout(
+            &mut layout,
+            [
+                update,
+                refresh,
+                complete,
+                Op::InteractiveMoveEnd { window: 2 },
+                Op::CompleteAnimations,
+            ],
+        );
+        assert!(layout.interactive_move.is_none(), "{name}");
+        assert_eq!(pinned(&layout), [], "{name}");
+        check(&layout);
+    }
+
+    // Moved to another monitor it stays pinned, and so does a drag from there.
+    let mut layout = pinned_at_40_60();
+    let [begin, ..] = drag(2, 1, (60., 100.), (360., 300.));
+    let to_output = Op::MoveWindowToOutput {
+        window_id: Some(2),
+        output_id: 2,
+        target_ws_idx: None,
+    };
+    check_ops_on_layout(&mut layout, [Op::AddOutput(2), begin, to_output]);
+    assert_eq!(pinned(&layout), [pinned_on(2, &[2])]);
+
+    // Another pinned window that closes during a drag does not unpin the dragged one.
+    let mut layout = pinned_at_40_60();
+    check_ops_on_layout(&mut layout, [add_floating(3), pin(3), Op::CompleteAnimations]);
+    check_ops_on_layout(&mut layout, drag(2, 1, (60., 100.), (360., 300.)));
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::CloseWindow(3),
+            Op::InteractiveMoveEnd { window: 2 },
+            Op::CompleteAnimations,
+        ],
+    );
+    assert_eq!(pinned(&layout), [pinned_on(1, &[2])]);
+}
+
+#[test]
 fn a_drag_that_ends_tiled_or_in_a_scratchpad_unpins() {
     // Un-floated on the way: it drops as a tiled window.
     let mut layout = pinned_at_40_60();

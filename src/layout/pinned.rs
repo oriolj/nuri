@@ -4,7 +4,8 @@
 //! Each monitor has one pinned layer: a floating-only [`Workspace`] that is not in any workspace
 //! list and is drawn above the monitor's workspaces at zoom 1, whatever they do (switching,
 //! scrolling, the overview). It is created at the first pin on that monitor, or at once when the
-//! config has an `open-pinned true` rule, and kept from then on, empty or not, so that the close animation of its last window still has a place to run.
+//! config has an `open-pinned true` rule, and kept from then on, empty or not, so that the close
+//! animation of its last window still has a place to run.
 //!
 //! Storage: the layer is a field of the monitor's off-list holder (`Monitor::nuri_scratchpads`,
 //! `Scratchpads::pinned`), read through `Monitor::nuri_pinned()`. It is not a scratchpad: it is
@@ -82,9 +83,10 @@ pub struct Pinned<W: LayoutElement> {
     /// The floating-only workspace that holds the pinned windows: `None` until the
     /// first pin, or until the config has an `open-pinned true` rule.
     ws: Option<Workspace<W>>,
-    /// In the layout's own holder only: the window of the interactive move that began on a
-    /// pinned window, so that the drop pins it again (`Layout::nuri_pinned_move_began()`).
-    /// Upstream's `InteractiveMoveData` stays as it is.
+    /// In the layout's own holder only: the window that an interactive move took out of a
+    /// pinned layer, so that the drop pins it again (set in
+    /// `Layout::nuri_pinned_remove_window()`, reset when a move begins, read in
+    /// `nuri_pinned_move_end()`). Upstream's `InteractiveMoveData` stays as it is.
     dragged: Option<W::Id>,
     /// In the layout's own holder only: a window rule of the config opens windows pinned
     /// (`config_opens_pinned()`), so every monitor has its layer from the start: the first
@@ -393,6 +395,14 @@ impl<W: LayoutElement> Layout<W> {
         let pinned = all.find(|pinned| pinned.has_window(window))?;
         let removed = pinned.ws.as_mut()?.remove_tile(window, transaction);
         pinned.window_left();
+        // If a drag takes it (`Layout::interactive_move_update()`), its drop pins it again.
+        // Recorded here and not when the move begins: until the first pointer motion the
+        // window is still in its layer, and an action can unpin it. Kept if set: the dragged
+        // window is no longer in a layer, so this is another pinned window that closes.
+        let dragged = &mut self.nuri_scratchpads.pinned.dragged;
+        if dragged.is_none() {
+            *dragged = Some(window.clone());
+        }
         Some(removed)
     }
 
@@ -802,11 +812,6 @@ impl<W: LayoutElement> Layout<W> {
     /// With `activate` it becomes that workspace's focused window, unless a scratchpad is shown
     /// over it. Returns whether the window was pinned.
     fn nuri_pinned_unpin(&mut self, id: &W::Id, activate: bool) -> bool {
-        let dragged = &mut self.nuri_scratchpads.pinned.dragged;
-        if dragged.as_ref() == Some(id) {
-            *dragged = None;
-        }
-
         match &mut self.monitor_set {
             MonitorSet::Normal { monitors, .. } => {
                 let Some(mon) = (monitors.iter_mut()).find(|mon| mon.nuri_pinned_has_window(id))
@@ -1125,11 +1130,7 @@ impl<W: LayoutElement> Layout<W> {
         {
             return Some(None);
         }
-        let tile_pos = mon.nuri_pinned_tile_pos(window_id);
-        if tile_pos.is_some() {
-            self.nuri_scratchpads.pinned.dragged = Some(window_id.clone());
-        }
-        Some(tile_pos)
+        Some(mon.nuri_pinned_tile_pos(window_id))
     }
 
     /// Called from the hook of `Layout::interactive_move_update()`: where the tile of a pinned
