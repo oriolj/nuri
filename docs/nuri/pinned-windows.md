@@ -22,7 +22,7 @@ binds {
 // Firefox's picture-in-picture video: pinned, in the bottom right corner of the screen,
 // without taking the keyboard from what you are doing.
 window-rule {
-    match app-id="^firefox$" title="^Picture-in-Picture$"
+    match app-id="firefox$" title="^Picture-in-Picture$"
     open-pinned true
     open-focused false
     default-floating-position x=16 y=16 relative-to="bottom-right"

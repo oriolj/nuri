@@ -802,8 +802,8 @@ height is a hook where upstream computes the working area, the layout override r
 nuri(pinned), stages 1 and 2 (2026-12-12): one floating-only `Workspace` per monitor that is drawn above
 the workspaces at zoom 1 (`src/layout/pinned.rs`, drawing and hit-testing in
 `src/layout/monitor/pinned_layer.rs`, the action in `src/input/nuri_pinned.rs`; tests in
-`src/layout/tests/nuri_pinned.rs` and `src/tests/nuri_pinned.rs`). It is created at the first pin
-and then stays, empty or not, until its monitor goes.
+`src/layout/tests/nuri_pinned.rs` and `src/tests/nuri_pinned.rs`). It is created at the first pin,
+or at once on every monitor when the config has an `open-pinned true` rule, and then stays, empty or not, until its monitor goes.
 
 **Where it is stored decides the hook count.** The layer is a field of the scratchpad holder
 (`Scratchpads::pinned`, so `Monitor::nuri_scratchpads.pinned` and, without outputs,
@@ -843,8 +843,8 @@ and the hook in `workspace_switch_gesture_end`); `src/input/mod.rs` 2 (`mod nuri
 `niri-config/src/window_rule.rs` 1 (the `open_pinned` field; plus one line in the snapshot of
 `niri-config/src/lib.rs`); `src/window/mod.rs` 3 (the resolved field, its resolution, and
 `nuri_pinned_implies_floating()` after the loop);
-`niri-ipc/src/lib.rs` 1 (`Action::ToggleWindowPinned`, additive); `src/layout/tests.rs` 5 (the
-module, the `Op`, its `apply` arm, the two `every_op` entries); `src/tests/mod.rs` 1.
+`niri-ipc/src/lib.rs` 1 (`Action::ToggleWindowPinned`, additive); `src/layout/tests.rs` 5 marked
+blocks (the module, the two `Op`s, their `apply` arms, the entries in both `every_op` arrays); `src/tests/mod.rs` 1.
 
 The six hooks in `src/layout/mod.rs` are one call, `self.nuri_pinned_before_tiling(window,
 would_tile)`, at the top of `toggle_window_floating`, `set_window_floating`, `set_fullscreen`,

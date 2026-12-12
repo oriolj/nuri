@@ -3,8 +3,8 @@
 //!
 //! Each monitor has one pinned layer: a floating-only [`Workspace`] that is not in any workspace
 //! list and is drawn above the monitor's workspaces at zoom 1, whatever they do (switching,
-//! scrolling, the overview). It is created at the first pin on that monitor and kept from then
-//! on, empty or not, so that the close animation of its last window still has a place to run.
+//! scrolling, the overview). It is created at the first pin on that monitor, or at once when the
+//! config has an `open-pinned true` rule, and kept from then on, empty or not, so that the close animation of its last window still has a place to run.
 //!
 //! Storage: the layer is a field of the monitor's off-list holder (`Monitor::nuri_scratchpads`,
 //! `Scratchpads::pinned`), read through `Monitor::nuri_pinned()`. It is not a scratchpad: it is
@@ -79,7 +79,8 @@ pub(super) fn config_opens_pinned(config: &niri_config::Config) -> bool {
 /// outputs.
 #[derive(Debug)]
 pub struct Pinned<W: LayoutElement> {
-    /// The floating-only workspace that holds the pinned windows: `None` until the first pin.
+    /// The floating-only workspace that holds the pinned windows: `None` until the
+    /// first pin, or until the config has an `open-pinned true` rule.
     ws: Option<Workspace<W>>,
     /// In the layout's own holder only: the window of the interactive move that began on a
     /// pinned window, so that the drop pins it again (`Layout::nuri_pinned_move_began()`).

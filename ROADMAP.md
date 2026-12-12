@@ -497,8 +497,8 @@ Prior art and what upstream intends:
   carry over; compare the focus rules and the overview behaviour.
 
 Design (three independent designs converged on it, 2026-12-12):
-- **One dedicated floating-only `Workspace` per monitor**, created at the first pin and kept
-  (empty) until its monitor goes, plus one on `Layout` for the time without outputs. It is drawn
+- **One dedicated floating-only `Workspace` per monitor**, created at the first pin (or at
+  once when the config has an `open-pinned true` rule) and kept (empty) until its monitor goes, plus one on `Layout` for the time without outputs. It is drawn
   at the output's origin at zoom 1 right above the workspaces and under the scratchpads' dim.
 - It is stored next to the scratchpads (`Scratchpads::pinned`) but **is not a scratchpad**: not
   in `Scratchpads.list`, no `shown` state, no name, no layout config. Holding it there is what
