@@ -54,10 +54,12 @@ use niri_config::Color;
 use niri_ipc::{SizeChange, WindowLayout};
 use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::utils::{Logical, Point, Rectangle, Size};
+use smithay::wayland::shell::xdg::ToplevelSurface;
 
 use super::monitor::{Monitor, MonitorAddWindowTarget};
-use super::pinned::{OffListActive, Pinned};
+use super::pinned::{config_opens_pinned, OffListActive, Pinned};
 use super::tile::Tile;
 use super::workspace::{Workspace, WorkspaceAddWindowTarget, WorkspaceId};
 use super::{
@@ -738,6 +740,7 @@ impl<W: LayoutElement> Scratchpads<W> {
             rv.list.push(Scratchpad::new(name, ws));
         }
         rv.apply_configs(&config.nuri_scratchpads);
+        rv.pinned.by_rule = config_opens_pinned(config);
         rv
     }
 
@@ -1233,6 +1236,8 @@ impl<W: LayoutElement> Layout<W> {
         for name in config_names(config) {
             self.nuri_scratch_find_or_create(name);
         }
+        self.nuri_scratchpads.pinned.by_rule = config_opens_pinned(config);
+        self.nuri_pinned_ensure_for_rule();
         let configs = &config.nuri_scratchpads;
         for mon in monitors_mut(&mut self.monitor_set) {
             mon.nuri_scratchpads.apply_configs(configs);
@@ -1430,24 +1435,101 @@ impl<W: LayoutElement> Layout<W> {
         }
     }
 
-    /// Hook of the five places that configure an unmapped window (`src/handlers/xdg_shell.rs`),
-    /// after upstream picked the workspace `ws` to size it for: the workspace it will really open
-    /// on, in the order the map follows (`src/handlers/compositor.rs`).
+    /// Hook of `send_initial_configure()` (`src/handlers/xdg_shell.rs`), after upstream picked
+    /// the workspace `ws` to size the window for: the workspace it will really open on
+    /// (`nuri_scratch_configure_ws()`).
+    pub fn nuri_ws_initial<'a>(
+        &'a self,
+        toplevel: &ToplevelSurface,
+        output: &Option<Output>,
+        rules: &ResolvedWindowRules,
+        ws: Option<&'a Workspace<W>>,
+        wants_fullscreen: &Option<Option<Output>>,
+        wants_maximized: &bool,
+    ) -> Option<&'a Workspace<W>> {
+        // nuri(pinned): mirrors the fullscreen and maximized conditions of
+        // send_initial_configure()
+        let fullscreen = (wants_fullscreen.is_some() && rules.open_fullscreen.is_none())
+            || rules.open_fullscreen == Some(true);
+        let maximized = (*wants_maximized && rules.open_maximized_to_edges.is_none())
+            || rules.open_maximized_to_edges == Some(true);
+        let normal = !fullscreen && !maximized;
+        self.nuri_scratch_configure_ws(toplevel.parent(), output.as_ref(), rules, ws, normal)
+    }
+
+    /// The same hook in `maximize_request()` for a window that is not mapped yet: it will be
+    /// maximized (or stay fullscreen).
+    pub fn nuri_ws_maximize<'a>(
+        &'a self,
+        toplevel: &ToplevelSurface,
+        output: &Option<Output>,
+        rules: &ResolvedWindowRules,
+        ws: Option<&'a Workspace<W>>,
+    ) -> Option<&'a Workspace<W>> {
+        self.nuri_scratch_configure_ws(toplevel.parent(), output.as_ref(), rules, ws, false)
+    }
+
+    /// The same hook in `unmaximize_request()`: it will be normal, unless it is pending
+    /// fullscreen, which this request leaves alone.
+    pub fn nuri_ws_unmaximize<'a>(
+        &'a self,
+        toplevel: &ToplevelSurface,
+        output: &Option<Output>,
+        rules: &ResolvedWindowRules,
+        ws: Option<&'a Workspace<W>>,
+    ) -> Option<&'a Workspace<W>> {
+        let normal = toplevel
+            .with_pending_state(|state| !state.states.contains(xdg_toplevel::State::Fullscreen));
+        self.nuri_scratch_configure_ws(toplevel.parent(), output.as_ref(), rules, ws, normal)
+    }
+
+    /// The same hook in `fullscreen_request()`: it will be fullscreen.
+    pub fn nuri_ws_fullscreen<'a>(
+        &'a self,
+        toplevel: &ToplevelSurface,
+        output: &Option<Output>,
+        rules: &ResolvedWindowRules,
+        ws: Option<&'a Workspace<W>>,
+    ) -> Option<&'a Workspace<W>> {
+        self.nuri_scratch_configure_ws(toplevel.parent(), output.as_ref(), rules, ws, false)
+    }
+
+    /// The same hook in `unfullscreen_request()`: it will be normal, unless it is to be
+    /// maximized once it is no longer fullscreen (`is_pending_maximized` there).
+    pub fn nuri_ws_unfullscreen<'a>(
+        &'a self,
+        toplevel: &ToplevelSurface,
+        output: &Option<Output>,
+        rules: &ResolvedWindowRules,
+        ws: Option<&'a Workspace<W>>,
+        is_pending_maximized: bool,
+    ) -> Option<&'a Workspace<W>> {
+        let normal = !is_pending_maximized;
+        self.nuri_scratch_configure_ws(toplevel.parent(), output.as_ref(), rules, ws, normal)
+    }
+
+    /// Behind the hooks of the five places that configure an unmapped window
+    /// (`src/handlers/xdg_shell.rs`; `nuri_ws_initial()` and the four requests), after
+    /// upstream picked the workspace `ws` to size it for: the workspace it will really open
+    /// on, in the order the map follows (`src/handlers/compositor.rs`). `normal`: after this
+    /// configure the window is to open neither fullscreen nor maximized.
     ///
     /// 1. Its parent, when the map will put it next to it (the same filter as there: the window
     ///    was configured for no output, or for the parent's). A parent in a scratchpad, shown or
-    ///    hidden: that scratchpad. A pinned parent: its pinned layer for a window that opens
-    ///    floating, `ws` for one that opens tiled. A parent on a workspace: `ws`, and the rule
-    ///    does not apply; if `ws` is the scratchpad shown over the parent's monitor, the
-    ///    parent's own workspace.
+    ///    hidden: that scratchpad. A pinned parent: its pinned layer for a `normal` window that
+    ///    opens floating, `ws` otherwise. A parent on a workspace: `ws`, and the rules do not
+    ///    apply; if `ws` is the scratchpad shown over the parent's monitor, the parent's own
+    ///    workspace.
     /// 2. The `open-in-scratchpad` rule.
-    /// 3. `ws`.
+    /// 3. The `open-pinned` rule, for a `normal` window: the pinned layer of `output`.
+    /// 4. `ws`.
     pub fn nuri_scratch_configure_ws<'a>(
         &'a self,
         parent: Option<WlSurface>,
         output: Option<&Output>,
         rules: &ResolvedWindowRules,
         ws: Option<&'a Workspace<W>>,
+        normal: bool,
     ) -> Option<&'a Workspace<W>> {
         // nuri(scratchpad): mirrors the target choice at map in src/handlers/compositor.rs (the
         // parent filter, and the parent before a rule's workspace)
@@ -1457,17 +1539,21 @@ impl<W: LayoutElement> Layout<W> {
                 parent_output.is_none() || output.is_none() || output == *parent_output
             });
         let Some((parent, _)) = parent else {
-            return self.nuri_scratch_rule_workspace(rules).or(ws);
+            let by_rule = self
+                .nuri_scratch_rule_workspace(rules)
+                .or_else(|| self.nuri_pinned_rule_workspace(rules, normal, output));
+            return by_rule.or(ws);
         };
 
         if let Some(loc) = self.nuri_scratch_loc_of_window(parent.id()) {
             return Some(&self.nuri_scratch_get(loc).ws);
         }
-        // A pinned parent: a window that opens floating joins its layer; one that opens tiled
-        // goes where upstream picked (`Layout::nuri_pinned_add_window()`). With a parent, it
-        // opens floating unless a rule says otherwise (`compute_open_floating()`).
+        // A pinned parent: a window that opens floating joins its layer; one that opens tiled,
+        // fullscreen or maximized goes where upstream picked
+        // (`Layout::nuri_pinned_add_window()`). With a parent, it opens floating unless a rule
+        // says otherwise (`compute_open_floating()`).
         if let Some(pinned_ws) = self.nuri_pinned_ws(parent.id()) {
-            return if rules.open_floating.unwrap_or(true) {
+            return if rules.open_floating.unwrap_or(true) && normal {
                 Some(pinned_ws)
             } else {
                 ws
@@ -1508,6 +1594,29 @@ impl<W: LayoutElement> Layout<W> {
         Some(self.nuri_scratch_get(loc).ws.id())
     }
 
+    /// Hook at the map of a new window (`src/handlers/compositor.rs`), over the workspace or
+    /// output upstream picked: where a window rule of the fork sends it. The
+    /// `open-in-scratchpad` rule first (`nuri_scratch_rule_target()`), then `open-pinned`
+    /// (`nuri_pinned_rule_target()`) for a window that opens neither fullscreen nor maximized;
+    /// else `workspace_id`. Upstream puts a window with a parent next to its parent before it
+    /// looks at this.
+    pub fn nuri_rule_target(
+        &mut self,
+        rules: &ResolvedWindowRules,
+        toplevel: &ToplevelSurface,
+        output: Option<&Output>,
+        workspace_id: Option<WorkspaceId>,
+    ) -> Option<WorkspaceId> {
+        if let Some(id) = self.nuri_scratch_rule_target(rules) {
+            return Some(id);
+        }
+        let normal = toplevel.with_pending_state(|state| {
+            !state.states.contains(xdg_toplevel::State::Fullscreen)
+                && !state.states.contains(xdg_toplevel::State::Maximized)
+        });
+        self.nuri_pinned_rule_target(rules, normal, output).or(workspace_id)
+    }
+
     /// Hook of `Layout::add_window()`: the scratchpad the window goes into, if any, or
     /// `OffList::Pinned` for the child of a pinned window (upstream looks the parent up in the
     /// workspace lists and unwraps).
@@ -1520,10 +1629,14 @@ impl<W: LayoutElement> Layout<W> {
             Some(Loc::Monitor(mon_idx, idx))
         };
 
-        if let AddWindowTarget::NextTo(next_to) = target {
-            if self.nuri_pinned_has_window(next_to) {
-                return Some(OffList::Pinned);
-            }
+        let in_pinned = match target {
+            AddWindowTarget::NextTo(next_to) => self.nuri_pinned_has_window(next_to),
+            // The open-pinned window rule.
+            AddWindowTarget::Workspace(id) => self.nuri_pinned_iter().any(|(_, ws)| ws.id() == *id),
+            _ => false,
+        };
+        if in_pinned {
+            return Some(OffList::Pinned);
         }
 
         let loc = match target {
@@ -2267,6 +2380,7 @@ impl<W: LayoutElement> Layout<W> {
     /// only one, since with outputs the list is empty), or stay there without an output.
     pub(super) fn nuri_scratch_attach_waiting(&mut self) {
         self.nuri_pinned_attach_waiting();
+        self.nuri_pinned_ensure_for_rule();
         let waiting = std::mem::take(&mut self.nuri_scratchpads.list);
         match &mut self.monitor_set {
             MonitorSet::Normal {

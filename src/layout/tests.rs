@@ -822,6 +822,11 @@ enum Op {
         #[proptest(strategy = "proptest::option::of(1..=5usize)")]
         id: Option<usize>,
     },
+    NuriAddWindowPinned {
+        params: TestWindowParams,
+        #[proptest(strategy = "0..3u8")]
+        activate: u8,
+    },
 }
 
 impl Op {
@@ -1636,6 +1641,9 @@ impl Op {
             } => nuri_scratchpad::apply_config(layout, name, height, layout_config),
             // nuri(pinned)
             Op::NuriToggleWindowPinned { id } => nuri_pinned::toggle(layout, id),
+            Op::NuriAddWindowPinned { params, activate } => {
+                nuri_pinned::add_by_rule(layout, params, activate)
+            }
             Op::AdvanceAnimations { msec_delta } => {
                 let mut now = layout.clock.now_unadjusted();
                 if msec_delta >= 0 {
@@ -2066,6 +2074,10 @@ fn operations_dont_panic() {
         Op::ToggleColumnTabbedDisplay,
         // nuri(pinned)
         Op::NuriToggleWindowPinned { id: None },
+        Op::NuriAddWindowPinned {
+            params: TestWindowParams::new(4),
+            activate: 1,
+        },
         // nuri(scratchpad)
         Op::ToggleScratchpad(1),
         Op::MoveWindowToScratchpad {
@@ -2289,6 +2301,10 @@ fn operations_from_starting_state_dont_panic() {
         Op::ToggleColumnTabbedDisplay,
         // nuri(pinned)
         Op::NuriToggleWindowPinned { id: None },
+        Op::NuriAddWindowPinned {
+            params: TestWindowParams::new(4),
+            activate: 1,
+        },
         // nuri(scratchpad)
         Op::ToggleScratchpad(1),
         Op::MoveWindowToScratchpad {

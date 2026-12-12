@@ -1,10 +1,10 @@
 # Pinned windows
 
-*nuri-only. On `feature/pinned` since 2026-12-12 (stage 2: keyboard focus).*
+*nuri-only. On `feature/pinned` since 2026-12-12 (the action, keyboard focus, the `open-pinned` window rule).*
 
 > [!NOTE]
 > **nuri only.** Pinned windows are a feature of nuri, a personal fork of niri; upstream niri does not have them (see niri issue [#932](https://github.com/niri-wm/niri/issues/932)).
-> A config that binds `toggle-window-pinned` is rejected by upstream niri, so keep the bind in the nuri config (`~/.config/nuri/config.kdl`), not in the shared niri one.
+> A config that binds `toggle-window-pinned` or has an `open-pinned` window rule is rejected by upstream niri, so keep both in the nuri config (`~/.config/nuri/config.kdl`), not in the shared niri one.
 
 ### Overview
 
@@ -12,12 +12,26 @@ A pinned window is a floating window that stays on screen on every workspace of 
 It stands still while you switch workspaces, scroll the columns or open the overview, and it is drawn above every window of the workspace, a fullscreen one included.
 
 ```kdl
+// ~/.config/nuri/config.kdl
+include "~/.config/niri/config.kdl"
+
 binds {
     Mod+P { toggle-window-pinned; }
 }
+
+// Firefox's picture-in-picture video: pinned, in the bottom right corner of the screen,
+// without taking the keyboard from what you are doing.
+window-rule {
+    match app-id="^firefox$" title="^Picture-in-Picture$"
+    open-pinned true
+    open-focused false
+    default-floating-position x=16 y=16 relative-to="bottom-right"
+    default-column-width { fixed 480; }
+    default-window-height { fixed 270; }
+}
 ```
 
-Nothing is pinned until you use the action: there is no config section and no window rule.
+Nothing is pinned until you use the action or a window opens by such a rule: there is no config section, and without either the feature does nothing.
 
 ### Pinning and unpinning
 
@@ -130,14 +144,39 @@ By id (over IPC), from the window itself, or on the focused pinned window:
 
 The pinned layer holds floating windows only; it never has columns.
 
+### The `open-pinned` window rule
+
+`open-pinned true` in a [window rule](../wiki/Configuration:-Window-Rules.md) opens the matching windows pinned.
+
+- It implies floating: the window opens floating whatever `open-floating` says, and stays a floating window when you unpin it.
+- It is looked at once, when the window opens. A window that starts to match later (its title changes) is not pinned, and one that stops matching stays pinned.
+- `open-on-output` picks the monitor; without it, the focused monitor. `default-floating-position`, `default-column-width` and `default-window-height` place and size it as they do a floating window, relative to the whole working area of the monitor.
+- `open-on-workspace` is ignored: a pinned window is on no workspace.
+- `open-in-scratchpad` wins: with both, the window opens in the scratchpad, not pinned.
+- A window that opens fullscreen or maximized (by `open-fullscreen`, `open-maximized-to-edges` or its own request before it shows) opens on the workspace, not pinned; `open-on-workspace` then counts as usual. It is a floating window once it leaves fullscreen, and `toggle-window-pinned` pins it then.
+- A window with a parent (a dialog) follows its parent as always: next to it on the parent's workspace, or pinned above a pinned parent. The rule does not pin the dialog of a window that is not pinned.
+- `open-pinned false` in a later rule turns it off for the windows that rule matches, as with any rule property.
+
+Who gets the keyboard is decided as for any new window:
+
+| | The new pinned window gets the keyboard focus |
+|---|---|
+| `open-focused false` | never |
+| nothing said | yes, unless the workspace's focused window is fullscreen (a video that pops up over a fullscreen window does not take the keyboard from it), a scratchpad is shown, or the overview is open; on a monitor other than the focused one it becomes that monitor's focused window and the focused monitor stays |
+| `open-focused true`, or the window was started with an activation token | yes, and its monitor becomes the focused one; a shown scratchpad hides. Not in the overview |
+
+For a picture-in-picture video `open-focused false` is usually what you want.
+
+The first configure the window gets is already sized for the pinned layer (or, for a window that will be fullscreen or maximized, for the workspace it opens on), so it is not resized right after it shows.
+
 ### New windows and dialogs
 
-A new window never opens pinned: it opens on the current workspace (or the shown scratchpad) as always.
+Without the rule a new window never opens pinned: it opens on the current workspace (or the shown scratchpad) as always.
 
 A dialog or other child window of a pinned window would be hidden behind its parent on the workspace, so:
 
 - a child that opens floating (what niri does for a window with a parent, unless a rule says otherwise) **opens pinned**, right above its parent;
-- a child that opens tiled (`open-floating false`), fullscreen or maximized opens on the current workspace of the parent's monitor, and the parent stays pinned.
+- a child that opens tiled (`open-floating false`), fullscreen or maximized opens on the current workspace of the parent's monitor (or the scratchpad shown there), and the parent stays pinned. Its first configure is sized for that place.
 
 A pinned dialog takes the focus when its parent has it, as a dialog of a focused window does anywhere.
 
@@ -149,6 +188,7 @@ With no monitor at all, they wait and reappear on the first one connected.
 ### IPC
 
 - Action: `ToggleWindowPinned { id: Option<u64> }` (`nuri msg action toggle-window-pinned [--id N]`).
+- A window that opens pinned by the rule is announced like any new window (`WindowOpenedOrChanged`), with `workspace_id: null`.
 - In `Windows` and the event stream a pinned window has `workspace_id: null` and `is_floating: true`, with its real position and size in `layout` (a scratchpad's window has `workspace_id: null` too, without a position).
   There is no `is_pinned` field.
 - Pinning a window sends a full `WindowsChanged` (as for a window that enters a scratchpad: noctalia keeps a window's last workspace when it sees a null `workspace_id`, and rebuilds its list on `WindowsChanged`); unpinning sends the ordinary `WindowOpenedOrChanged`. Nothing is sent for a pinned window when you switch workspaces.
@@ -157,14 +197,14 @@ The Arch `niri msg` does not know the action; use `nuri msg`.
 
 ### Known limits
 
-- No window rule to open a window pinned yet.
+- The rule is looked at when the window opens only: no `is-pinned` matcher, and no pinning or unpinning when a window's title changes later.
+- With an `open-pinned true` rule in the config, every monitor has its (empty) pinned layer from the start, so that the first such window can be sized for it. That costs nothing visible.
 - `focus-floating` and `switch-focus-between-floating-and-tiling` reach the pinned windows only from a workspace without floating windows of its own; otherwise they keep their upstream meaning. Alt-Tab, `focus-window`, the mouse and `focus-window-previous` always reach them.
 - In the overview a pinned window does not take the keyboard focus, and opening the overview hands the focus to the workspace.
 - `move-workspace-up/down` with a pinned window focused hands the focus to the workspace (upstream re-activates the workspace it moves).
 - A drag-and-drop held over a pinned window does not focus it (it does for a window of a workspace).
 - A pinned window cannot be dragged from the overview.
 - After a monitor is disconnected, its pinned windows stay on the primary monitor.
-- A child of a pinned window that asks to be fullscreen or maximized before it maps is first sized for the pinned layer's monitor as a whole, and then opens on the current workspace or the shown scratchpad; where that has another size (a scratchpad with a reduced `height` or `width`), the window is resized once right after it opens.
 - A tiled child of a pinned window opens on the current workspace of the parent's monitor, with the default column width even on a workspace that has its own layout config.
 - A window pinned on the last workspace leaves that workspace empty: if it was the only window, that workspace is the empty last one from then on.
 - Not checked by an automated test, since the tests have no renderer: what reaches the screen (above a fullscreen window, under the scratchpad's dim, the close animation of the last pinned window, standing still in the overview). Which window draws the active ring is tested through the ring's color state, not through pixels. Check by eye.

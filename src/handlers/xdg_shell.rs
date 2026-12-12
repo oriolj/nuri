@@ -529,9 +529,9 @@ impl XdgShellHandler for State {
                         // nuri(scratchpad): a shown scratchpad, where the window will open.
                         .map(|mon| mon.nuri_active_workspace_ref())
                         .or_else(|| self.niri.layout.active_workspace());
-                    // nuri(scratchpad): where it will open: its parent's, or the rule's scratchpad.
+                    // nuri(scratchpad): where it will open: by its parent or a nuri window rule.
                     let ws = (self.niri.layout)
-                        .nuri_scratch_configure_ws(toplevel.parent(), output.as_ref(), rules, ws);
+                        .nuri_ws_maximize(&toplevel, output, rules, ws);
 
                     if let Some(ws) = ws {
                         // If the window is pending fullscreen, then this will do nothing. But
@@ -633,9 +633,9 @@ impl XdgShellHandler for State {
                             mon.map(|mon| mon.nuri_active_workspace_ref())
                                 .or_else(|| self.niri.layout.active_workspace())
                         });
-                    // nuri(scratchpad): where it will open: its parent's, or the rule's scratchpad.
+                    // nuri(scratchpad): where it will open: by its parent or a nuri window rule.
                     let ws = (self.niri.layout)
-                        .nuri_scratch_configure_ws(toplevel.parent(), output.as_ref(), rules, ws);
+                        .nuri_ws_unmaximize(&toplevel, output, rules, ws);
 
                     if let Some(ws) = ws {
                         // If the window is pending fullscreen, then this will do nothing since
@@ -753,9 +753,9 @@ impl XdgShellHandler for State {
                         // nuri(scratchpad): a shown scratchpad, where the window will open.
                         .map(|mon| mon.nuri_active_workspace_ref())
                         .or_else(|| self.niri.layout.active_workspace());
-                    // nuri(scratchpad): where it will open: its parent's, or the rule's scratchpad.
+                    // nuri(scratchpad): where it will open: by its parent or a nuri window rule.
                     let ws = (self.niri.layout)
-                        .nuri_scratch_configure_ws(toplevel.parent(), output.as_ref(), rules, ws);
+                        .nuri_ws_fullscreen(&toplevel, output, rules, ws);
 
                     if let Some(ws) = ws {
                         toplevel.with_pending_state(|state| {
@@ -852,9 +852,9 @@ impl XdgShellHandler for State {
                             mon.map(|mon| mon.nuri_active_workspace_ref())
                                 .or_else(|| self.niri.layout.active_workspace())
                         });
-                    // nuri(scratchpad): where it will open: its parent's, or the rule's scratchpad.
+                    // nuri(scratchpad): where it will open: by its parent or a nuri window rule.
                     let ws = (self.niri.layout)
-                        .nuri_scratch_configure_ws(toplevel.parent(), output.as_ref(), rules, ws);
+                        .nuri_ws_unfullscreen(&toplevel, output, rules, ws, *is_pending_maximized);
 
                     if let Some(ws) = ws {
                         toplevel.with_pending_state(|state| {
@@ -1201,9 +1201,9 @@ impl State {
                 mon.map(|mon| mon.nuri_active_workspace_ref())
                     .or_else(|| self.niri.layout.active_workspace())
             });
-        // nuri(scratchpad): where it will open: its parent's, or the rule's scratchpad.
+        // nuri(scratchpad): where it will open: by its parent or a nuri window rule.
         let ws = (self.niri.layout)
-            .nuri_scratch_configure_ws(toplevel.parent(), output.as_ref(), &rules, ws);
+            .nuri_ws_initial(toplevel, &output, &rules, ws, wants_fullscreen, wants_maximized);
 
         let mut is_pending_maximized = false;
         if let Some(ws) = ws {

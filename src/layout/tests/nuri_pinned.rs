@@ -65,6 +65,55 @@ pub(super) fn toggle(layout: &mut Layout<TestWindow>, id: Option<usize>) {
     layout.toggle_window_pinned(id.as_ref());
 }
 
+/// The resolved rules of a window with `open-pinned true`.
+fn open_pinned() -> ResolvedWindowRules {
+    let mut rules = ResolvedWindowRules {
+        open_pinned: Some(true),
+        ..Default::default()
+    };
+    rules.nuri_pinned_implies_floating();
+    rules
+}
+
+/// `Op::NuriAddWindowPinned`: maps a window as the compositor does for one with the
+/// open-pinned rule and no parent, on the active monitor. `activate`: 0 `No` (open-focused
+/// false), 1 `Smart`, 2 `Yes`. A window that is not floating (never from the compositor)
+/// takes the way out of `Layout::nuri_pinned_add_window()`.
+pub(super) fn add_by_rule(
+    layout: &mut Layout<TestWindow>,
+    mut params: TestWindowParams,
+    activate: u8,
+) {
+    if layout.has_window(&params.id) {
+        return;
+    }
+    params.parent_id = None;
+    let activate = match activate {
+        0 => ActivateWindow::No,
+        1 => ActivateWindow::Smart,
+        _ => ActivateWindow::Yes,
+    };
+    let is_floating = params.is_floating;
+    let Some(id) = layout.nuri_pinned_rule_target(&open_pinned(), true, None) else {
+        return;
+    };
+    let target = AddWindowTarget::Workspace(id);
+    let win = TestWindow::new(params);
+    layout.add_window(win, target, None, None, false, is_floating, activate);
+}
+
+/// A window that opens pinned by the rule, with this activation.
+fn add_pinned(id: usize, activate: ActivateWindow) -> Op {
+    let mut params = TestWindowParams::new(id);
+    params.is_floating = true;
+    let activate = match activate {
+        ActivateWindow::No => 0,
+        ActivateWindow::Smart => 1,
+        ActivateWindow::Yes => 2,
+    };
+    Op::NuriAddWindowPinned { params, activate }
+}
+
 fn pin(id: usize) -> Op {
     Op::NuriToggleWindowPinned { id: Some(id) }
 }
@@ -2438,4 +2487,239 @@ fn pinning_without_outputs() {
     check_ops_on_layout(&mut layout, [pin(2), pin(1), Op::AddOutput(1)]);
     assert_eq!(pinned(&layout), [pinned_on(1, &[1, 2])]);
     assert!(on_workspaces(&layout).is_empty());
+}
+
+// The open-pinned window rule.
+
+#[test]
+fn the_rule_resolves() {
+    // Implies floating, also against open-floating false; open-in-scratchpad wins.
+    let mut rules = ResolvedWindowRules {
+        open_pinned: Some(true),
+        open_floating: Some(false),
+        ..Default::default()
+    };
+    rules.nuri_pinned_implies_floating();
+    assert!(rules.nuri_open_pinned());
+    assert_eq!(rules.open_floating, Some(true));
+
+    let mut rules = ResolvedWindowRules {
+        open_pinned: Some(true),
+        open_floating: Some(false),
+        open_in_scratchpad: Some(String::from("console")),
+        ..Default::default()
+    };
+    rules.nuri_pinned_implies_floating();
+    assert!(!rules.nuri_open_pinned());
+    assert_eq!(rules.open_floating, Some(false));
+
+    for open_pinned in [None, Some(false)] {
+        let mut rules = ResolvedWindowRules {
+            open_pinned,
+            ..Default::default()
+        };
+        rules.nuri_pinned_implies_floating();
+        assert!(!rules.nuri_open_pinned());
+        assert_eq!(rules.open_floating, None);
+    }
+}
+
+#[test]
+fn a_rule_in_the_config_creates_the_layer_of_every_monitor() {
+    let parse = |text: &str| niri_config::Config::parse_mem(text).unwrap();
+    let layers = |layout: &Layout<TestWindow>| -> Vec<bool> {
+        let monitors = layout.monitors();
+        monitors.map(|mon| mon.nuri_pinned().is_some()).collect()
+    };
+    let with_rule = parse("window-rule { open-pinned true; }");
+
+    // From the start: the first configure of the first such window finds the layer.
+    let mut layout = Layout::<TestWindow>::new(Clock::with_time(Duration::ZERO), &with_rule);
+    check_ops_on_layout(&mut layout, [Op::AddOutput(1), Op::AddOutput(2)]);
+    assert_eq!(layers(&layout), [true, true]);
+    let output = layout.outputs().nth(1).cloned();
+    let ws = layout.nuri_pinned_rule_workspace(&open_pinned(), true, output.as_ref());
+    let layer = layout.monitors().nth(1).unwrap().nuri_pinned();
+    assert_eq!(ws.map(|ws| ws.id()), layer.map(|ws| ws.id()));
+    assert!(ws.is_some());
+    // Not for a window that will be fullscreen or maximized, nor without the rule, nor
+    // without an output (it follows its parent, or there is none).
+    let rule = open_pinned();
+    assert!(layout.nuri_pinned_rule_workspace(&rule, false, output.as_ref()).is_none());
+    assert!(layout.nuri_pinned_rule_workspace(&rule, true, None).is_none());
+    let none = ResolvedWindowRules::default();
+    assert!(layout.nuri_pinned_rule_workspace(&none, true, output.as_ref()).is_none());
+    assert!(layout.nuri_pinned_rule_target(&rule, false, output.as_ref()).is_none());
+    assert!(layout.nuri_pinned_rule_target(&none, true, output.as_ref()).is_none());
+    // The target at the map is the same layer; without an output, the active monitor's.
+    let target = layout.nuri_pinned_rule_target(&rule, true, output.as_ref());
+    assert_eq!(target, layer_id(&layout, 1));
+    check_ops_on_layout(&mut layout, [Op::FocusOutput(1)]);
+    assert_eq!(layout.nuri_pinned_rule_target(&rule, true, None), layer_id(&layout, 0));
+    // An output that is gone by the map: the active monitor's too.
+    check_ops_on_layout(&mut layout, [Op::RemoveOutput(2)]);
+    let target = layout.nuri_pinned_rule_target(&rule, true, output.as_ref());
+    assert_eq!(target, layer_id(&layout, 0));
+
+    // By a reload, and none without the rule ("open-pinned false" is not one).
+    let without = parse("window-rule { open-pinned false; }");
+    let mut layout = Layout::<TestWindow>::new(Clock::with_time(Duration::ZERO), &without);
+    check_ops_on_layout(&mut layout, [Op::AddOutput(1), Op::AddOutput(2)]);
+    assert_eq!(layers(&layout), [false, false]);
+    layout.update_config(&with_rule);
+    layout.verify_invariants();
+    assert_eq!(layers(&layout), [true, true]);
+    // Outputs that come later get theirs.
+    check_ops_on_layout(&mut layout, [Op::AddOutput(3)]);
+    assert_eq!(layers(&layout), [true, true, true]);
+    // A reload without the rule leaves the layers and stops making them.
+    layout.update_config(&without);
+    check_ops_on_layout(&mut layout, [Op::AddOutput(4)]);
+    assert_eq!(layers(&layout), [true, true, true, false]);
+}
+
+fn layer_id(layout: &Layout<TestWindow>, mon_idx: usize) -> Option<WorkspaceId> {
+    let mon = layout.monitors().nth(mon_idx).unwrap();
+    mon.nuri_pinned().map(|ws| ws.id())
+}
+
+#[test]
+fn the_rule_and_who_gets_the_focus() {
+    use ActivateWindow::{No, Smart, Yes};
+    type Setup = fn() -> Layout<TestWindow>;
+    // The focused window after a window 9 opened pinned by the rule, and whether it is the
+    // active window of its layer, per activation.
+    let plain: Setup = || check_ops([Op::AddOutput(1), add(1), Op::CompleteAnimations]);
+    let fullscreen: Setup = || {
+        check_ops([
+            Op::AddOutput(1),
+            add(1),
+            Op::FullscreenWindow(1),
+            Op::Communicate(1),
+            Op::CompleteAnimations,
+        ])
+    };
+    let scratchpad: Setup = || {
+        check_ops([
+            Op::AddOutput(1),
+            add(1),
+            add(3),
+            Op::MoveWindowToScratchpad {
+                window_id: Some(3),
+                name: 1,
+                focus: true,
+            },
+            Op::CompleteAnimations,
+        ])
+    };
+    let overview: Setup = || check_ops([Op::AddOutput(1), add(1), Op::ToggleOverview]);
+    let layer_focused: Setup = || {
+        let layout = focused_pinned();
+        assert_eq!(focus_id(&layout), Some(2));
+        layout
+    };
+    let layer_focused_over_fullscreen: Setup = || {
+        check_ops([
+            Op::AddOutput(1),
+            add(1),
+            Op::FullscreenWindow(1),
+            Op::Communicate(1),
+            add_floating(2),
+            pin(2),
+            Op::FocusWindow(2),
+            Op::CompleteAnimations,
+        ])
+    };
+    let cases: [(&str, Setup, [(ActivateWindow, Option<usize>); 3]); 6] = [
+        ("plain", plain, [(Yes, Some(9)), (Smart, Some(9)), (No, Some(1))]),
+        (
+            "over a fullscreen window",
+            fullscreen,
+            [(Yes, Some(9)), (Smart, Some(1)), (No, Some(1))],
+        ),
+        (
+            "under a shown scratchpad",
+            scratchpad,
+            [(Yes, Some(9)), (Smart, Some(3)), (No, Some(3))],
+        ),
+        (
+            "in the overview",
+            overview,
+            [(Yes, Some(1)), (Smart, Some(1)), (No, Some(1))],
+        ),
+        (
+            "with a pinned window focused",
+            layer_focused,
+            [(Yes, Some(9)), (Smart, Some(9)), (No, Some(2))],
+        ),
+        (
+            "with a pinned window focused over a fullscreen window",
+            layer_focused_over_fullscreen,
+            [(Yes, Some(9)), (Smart, Some(2)), (No, Some(2))],
+        ),
+    ];
+    for (name, setup, expected) in cases {
+        for (activate, focus) in expected {
+            let mut layout = setup();
+            let before = focus_id(&layout);
+            let was_shown = layout.monitors().next().unwrap().nuri_scratch_is_shown();
+            check_ops_on_layout(&mut layout, [add_pinned(9, activate)]);
+            assert!(is_pinned(&layout, 9), "{name}, {activate:?}");
+            assert_eq!(focus_id(&layout), focus, "{name}, {activate:?}");
+            assert_eq!(on_workspaces(&layout).contains(&9), false);
+            let mon = layout.monitors().next().unwrap();
+            // The scratchpad hides only for a window that takes the focus; the overview
+            // stays open.
+            let hidden = was_shown && focus == Some(9);
+            assert_eq!(mon.nuri_scratch_is_shown(), was_shown && !hidden, "{name}");
+            assert_eq!(pinned_focused(&layout), matches!(focus, Some(9 | 2)), "{name}");
+            if focus == before {
+                // The window that was the layer's own selection stays it.
+                check_ops_on_layout(&mut layout, [Op::Refresh { is_active: true }]);
+                assert!(!activated(&layout).contains(&9), "{name}, {activate:?}");
+            }
+        }
+    }
+
+    // On another monitor than the focused one (the rule's open-on-output): only an
+    // explicit focus request moves the focus there. Otherwise the new window is the focused
+    // one of its own monitor, as a window that opens on another monitor's workspace is.
+    let cases = [(Yes, 9, "output2"), (Smart, 1, "output1"), (No, 1, "output1")];
+    for (activate, focus, active_output) in cases {
+        let two_outputs = [Op::AddOutput(1), Op::AddOutput(2), Op::FocusOutput(1), add(1)];
+        let mut layout = check_ops(two_outputs);
+        let output = layout.outputs().nth(1).cloned();
+        let target = layout.nuri_pinned_rule_target(&open_pinned(), true, output.as_ref());
+        let win = TestWindow::new(TestWindowParams::new(9));
+        let target = AddWindowTarget::Workspace(target.unwrap());
+        layout.add_window(win, target, None, None, false, true, activate);
+        layout.verify_invariants();
+        assert_eq!(pinned(&layout), [pinned_on(2, &[9])]);
+        assert_eq!(focus_id(&layout), Some(focus), "{activate:?}");
+        assert_eq!(layout.active_output().map(|o| o.name()).as_deref(), Some(active_output));
+        let other = layout.monitors().nth(1).unwrap();
+        assert_eq!(other.nuri_pinned_focused(), activate != No, "{activate:?}");
+    }
+}
+
+#[test]
+fn the_rule_without_outputs_and_for_a_window_that_cannot_float() {
+    // Without outputs the window waits with the pinned windows, and joins the first output.
+    let mut layout = check_ops([add_pinned(1, ActivateWindow::Smart)]);
+    assert_eq!(pinned(&layout), [(None, vec![1])]);
+    assert!(on_workspaces(&layout).is_empty());
+    check_ops_on_layout(&mut layout, [Op::AddOutput(1), add_pinned(2, ActivateWindow::No)]);
+    assert_eq!(pinned(&layout), [pinned_on(1, &[2, 1])]);
+
+    // The layout's own guard: a window that is not floating opens on a workspace of the
+    // layer's monitor.
+    let mut layout = check_ops([Op::AddOutput(1), Op::AddOutput(2), Op::FocusOutput(1)]);
+    let output = layout.outputs().nth(1).cloned();
+    let target = layout.nuri_pinned_rule_target(&open_pinned(), true, output.as_ref());
+    let win = TestWindow::new(TestWindowParams::new(9));
+    let target = AddWindowTarget::Workspace(target.unwrap());
+    layout.add_window(win, target, None, None, false, false, ActivateWindow::Smart);
+    layout.verify_invariants();
+    assert!(pinned(&layout).is_empty());
+    assert_eq!(ws_of(&layout, 9), at(2, 0, false));
 }

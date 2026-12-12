@@ -51,6 +51,29 @@ use super::{
     LayoutElement, MonitorSet, RemovedTile,
 };
 use crate::utils::transaction::Transaction;
+use crate::window::ResolvedWindowRules;
+
+impl ResolvedWindowRules {
+    /// The `open-pinned` window rule: whether the window opens pinned, if it opens neither
+    /// fullscreen nor maximized. `open-in-scratchpad` wins over it.
+    pub fn nuri_open_pinned(&self) -> bool {
+        self.open_pinned == Some(true) && self.open_in_scratchpad.is_none()
+    }
+
+    /// Hook at the end of the rule resolution (`src/window/mod.rs`): a pinned window is a
+    /// floating one, whatever `open-floating` says, so that the first configure and the map
+    /// both get `true` from `compute_open_floating()`.
+    pub(crate) fn nuri_pinned_implies_floating(&mut self) {
+        if self.nuri_open_pinned() {
+            self.open_floating = Some(true);
+        }
+    }
+}
+
+/// Whether a window rule of the config opens windows pinned.
+pub(super) fn config_opens_pinned(config: &niri_config::Config) -> bool {
+    (config.window_rules.iter()).any(|rule| rule.open_pinned == Some(true))
+}
 
 /// The pinned layer of one monitor, or the pinned windows of the layout while there are no
 /// outputs.
@@ -62,6 +85,10 @@ pub struct Pinned<W: LayoutElement> {
     /// pinned window, so that the drop pins it again (`Layout::nuri_pinned_move_began()`).
     /// Upstream's `InteractiveMoveData` stays as it is.
     dragged: Option<W::Id>,
+    /// In the layout's own holder only: a window rule of the config opens windows pinned
+    /// (`config_opens_pinned()`), so every monitor has its layer from the start: the first
+    /// configure of the first such window is sized for it (`Layout::nuri_pinned_rule_workspace()`).
+    pub(super) by_rule: bool,
     /// On a monitor only: the workspace over which the layer took the keyboard focus. The layer
     /// has the focus while that is still the monitor's active workspace
     /// (`Scratchpads::pinned_focused()`); a stale id is dropped at the next refresh.
@@ -73,6 +100,7 @@ impl<W: LayoutElement> Default for Pinned<W> {
         Self {
             ws: None,
             dragged: None,
+            by_rule: false,
             focus: None,
         }
     }
@@ -412,6 +440,126 @@ impl<W: LayoutElement> Layout<W> {
             return;
         }
         move_all(&mut waiting, monitors[*primary_idx].nuri_pinned_ensure());
+    }
+
+    /// With an `open-pinned` rule in the config, every monitor has its pinned layer. Called
+    /// when the config changes and when the outputs do.
+    pub(super) fn nuri_pinned_ensure_for_rule(&mut self) {
+        if self.nuri_scratchpads.pinned.by_rule {
+            for mon in monitors_mut(&mut self.monitor_set) {
+                mon.nuri_pinned_ensure();
+            }
+        }
+    }
+
+    /// The `open-pinned` window rule at a new window's configure
+    /// (`nuri_scratch_configure_ws()`): the pinned layer it will open in, to size it for.
+    /// `normal`: the window will be neither fullscreen nor maximized. `output`: where it was
+    /// configured to open (a rule's `open-on-output`, or the active monitor at the time).
+    pub(super) fn nuri_pinned_rule_workspace(
+        &self,
+        rules: &ResolvedWindowRules,
+        normal: bool,
+        output: Option<&Output>,
+    ) -> Option<&Workspace<W>> {
+        if !rules.nuri_open_pinned() || !normal {
+            return None;
+        }
+        self.monitor_for_output(output?)?.nuri_pinned()
+    }
+
+    /// The `open-pinned` window rule when the window is mapped (`nuri_rule_target()`): the id
+    /// of the pinned layer it opens in, for `AddWindowTarget::Workspace`; the layer of
+    /// `output`, else of the active monitor, else the one that waits without outputs.
+    /// `Layout::add_window()` then puts the window there (`nuri_pinned_add_window()`).
+    pub fn nuri_pinned_rule_target(
+        &mut self,
+        rules: &ResolvedWindowRules,
+        normal: bool,
+        output: Option<&Output>,
+    ) -> Option<WorkspaceId> {
+        if !rules.nuri_open_pinned() || !normal {
+            return None;
+        }
+        if matches!(self.monitor_set, MonitorSet::NoOutputs { .. }) {
+            return Some(self.nuri_pinned_ensure_no_outputs().id());
+        }
+        let MonitorSet::Normal {
+            monitors,
+            active_monitor_idx,
+            ..
+        } = &mut self.monitor_set
+        else {
+            return None;
+        };
+        let mon_idx = output
+            .and_then(|output| monitors.iter().position(|mon| mon.output == *output))
+            .unwrap_or(*active_monitor_idx);
+        Some(monitors[mon_idx].nuri_pinned_ensure().id())
+    }
+
+    /// A new window that the `open-pinned` rule sent to the pinned layer with this workspace
+    /// id (`nuri_pinned_rule_target()`).
+    ///
+    /// Who gets the keyboard focus, as upstream decides for a window that opens on a
+    /// workspace: with `Yes` (`open-focused true`, an activation token) the new window, and
+    /// its monitor becomes the active one; with `Smart` the new window, unless a scratchpad is
+    /// shown over it or the workspace's focused window is fullscreen (a video that pops up
+    /// over a fullscreen window does not take the keyboard from it); with `No`
+    /// (`open-focused false`) nothing changes. In the overview the layer never takes the
+    /// focus.
+    fn nuri_pinned_add_by_rule(
+        &mut self,
+        window: W,
+        layer: WorkspaceId,
+        width: Option<PresetSize>,
+        activate: ActivateWindow,
+    ) -> Option<&Output> {
+        if matches!(self.monitor_set, MonitorSet::NoOutputs { .. }) {
+            // Without outputs it waits with the other pinned windows.
+            let ws = self.nuri_pinned_ensure_no_outputs();
+            let scrolling_width = ws.resolve_scrolling_width(&window, width);
+            let tile = ws.make_tile(window);
+            let target = WorkspaceAddWindowTarget::Auto;
+            ws.add_tile(tile, target, activate, scrolling_width, false, true, None);
+            return None;
+        }
+        let MonitorSet::Normal {
+            monitors,
+            active_monitor_idx,
+            ..
+        } = &mut self.monitor_set
+        else {
+            return None;
+        };
+        let mon_idx = monitors
+            .iter()
+            .position(|mon| mon.nuri_pinned().is_some_and(|ws| ws.id() == layer))
+            .unwrap_or(*active_monitor_idx);
+        let mon = &mut monitors[mon_idx];
+
+        let takes_focus = activate.map_smart(|| {
+            let ws = mon.active_workspace_ref();
+            !mon.nuri_scratchpads.is_shown() && !ws.is_active_pending_fullscreen()
+        });
+        let activate_in_layer = if takes_focus {
+            ActivateWindow::Yes
+        } else {
+            ActivateWindow::No
+        };
+
+        // nuri(pinned): mirrors Layout::add_window()
+        let ws = mon.nuri_pinned_ensure();
+        let scrolling_width = ws.resolve_scrolling_width(&window, width);
+        let tile = ws.make_tile(window);
+        let target = WorkspaceAddWindowTarget::Auto;
+        ws.add_tile(tile, target, activate_in_layer, scrolling_width, false, true, None);
+
+        let focused = takes_focus && mon.nuri_pinned_take_focus();
+        if focused && matches!(activate, ActivateWindow::Yes) {
+            *active_monitor_idx = mon_idx;
+        }
+        Some(&monitors[mon_idx].output)
     }
 
     /// Called from `nuri_scratch_verify_invariants()`.
@@ -886,6 +1034,9 @@ impl<W: LayoutElement> Layout<W> {
     /// tiled (an `open-floating false` rule, or fullscreen or maximized from the start) opens
     /// on its parent's monitor as a window without a parent would, and the parent stays pinned.
     /// `nuri_scratch_configure_ws()` sizes the window for the same place.
+    ///
+    /// And for a new window that the `open-pinned` rule sent to a pinned layer
+    /// (`AddWindowTarget::Workspace` with the layer's id): `nuri_pinned_add_by_rule()`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn nuri_pinned_add_window(
         &mut self,
@@ -897,16 +1048,24 @@ impl<W: LayoutElement> Layout<W> {
         is_floating: bool,
         activate: ActivateWindow,
     ) -> Option<&Output> {
-        let parent = match target {
-            AddWindowTarget::NextTo(parent) => Some(parent),
-            _ => None,
+        let opens_pinned = is_floating && window.pending_sizing_mode().is_normal();
+        let (parent, layer) = match target {
+            AddWindowTarget::NextTo(parent) => (Some(parent), None),
+            AddWindowTarget::Workspace(id) if opens_pinned => {
+                return self.nuri_pinned_add_by_rule(window, id, width, activate);
+            }
+            // Not reached from the compositor, which sends only a window that opens floating
+            // and neither fullscreen nor maximized here: it opens on the layer's monitor.
+            AddWindowTarget::Workspace(id) => (None, Some(id)),
+            _ => (None, None),
         };
         let output = self
             .nuri_pinned_iter()
-            .find(|(_, ws)| parent.is_some_and(|parent| ws.has_window(parent)))
+            .find(|(_, ws)| {
+                parent.is_some_and(|parent| ws.has_window(parent)) || Some(ws.id()) == layer
+            })
             .and_then(|(mon, _)| mon.map(|mon| mon.output.clone()));
 
-        let opens_pinned = is_floating && window.pending_sizing_mode().is_normal();
         let ws = parent
             .filter(|_| opens_pinned)
             .and_then(|parent| Some((parent, self.nuri_pinned_ws_mut(parent)?)));

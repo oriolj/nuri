@@ -2328,6 +2328,7 @@ mod tests {
                     ],
                     open_on_workspace: None,
                     open_in_scratchpad: None,
+                    open_pinned: None,
                     open_maximized: Some(
                         true,
                     ),

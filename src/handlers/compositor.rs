@@ -144,9 +144,9 @@ impl CompositorHandler for State {
                         )
                     };
 
-                    // nuri(scratchpad): the open-in-scratchpad rule, over a workspace or output.
-                    let scratch_id = self.niri.layout.nuri_scratch_rule_target(&rules);
-                    let workspace_id = scratch_id.or(workspace_id);
+                    // nuri(scratchpad): the open-in-scratchpad and open-pinned rules, over these.
+                    let workspace_id = (self.niri.layout)
+                        .nuri_rule_target(&rules, toplevel, output.as_ref(), workspace_id);
 
                     // The GTK about dialog sets min/max size after the initial configure but
                     // before mapping, so we need to compute open_floating at the last possible

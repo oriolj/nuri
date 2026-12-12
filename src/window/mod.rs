@@ -61,6 +61,9 @@ pub struct ResolvedWindowRules {
     /// nuri(scratchpad): scratchpad to open this window in, without showing it.
     pub open_in_scratchpad: Option<String>,
 
+    /// nuri(pinned): whether to open this window pinned (`nuri_open_pinned()`).
+    pub open_pinned: Option<bool>,
+
     /// Whether the window should open full-width.
     pub open_maximized: Option<bool>,
 
@@ -256,6 +259,10 @@ impl ResolvedWindowRules {
                 if let Some(x) = rule.open_in_scratchpad.as_deref() {
                     resolved.open_in_scratchpad = Some(x.to_owned());
                 }
+                // nuri(pinned)
+                if let Some(x) = rule.open_pinned {
+                    resolved.open_pinned = Some(x);
+                }
 
                 if let Some(x) = rule.open_maximized {
                     resolved.open_maximized = Some(x);
@@ -346,6 +353,8 @@ impl ResolvedWindowRules {
 
             resolved.open_on_output = open_on_output.into_iter().flatten().cloned().collect();
             resolved.open_on_workspace = open_on_workspace.map(|x| x.to_owned());
+            // nuri(pinned): a window that opens pinned opens floating.
+            resolved.nuri_pinned_implies_floating();
         });
 
         resolved

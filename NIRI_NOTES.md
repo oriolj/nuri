@@ -827,7 +827,8 @@ Reached through existing `// nuri(scratchpad)` hooks, by broadening the callee o
 | `nuri_scratch_activate_window` | activating a pinned window gives it the keyboard focus (stage 2; in the overview it is only raised); activating a window of a workspace takes the focus from the layer of its monitor |
 | `Scratchpads::focus_mut()` (was `shown_mut()`), `hide_for_switch()` (was `hide()`), `Monitor::nuri_focus_workspace_ref()`, `nuri_split_active()`, `Layout::nuri_current_workspace()`, `nuri_scratch_underlying_ref`, `nuri_scratch_windows_for_mru`, `nuri_scratch_hide_for_overview` | stage 2: the focus routing, see below |
 | `nuri_scratch_dnd_hold_target` | the 750 ms drag-and-drop hold has no pinned target (upstream unwraps the lookup in `mon.workspaces`) |
-| `nuri_scratch_resolve_target`, `nuri_scratch_add_window`, `nuri_scratch_configure_ws` | a child of a pinned window (`AddWindowTarget::NextTo` a pinned parent makes upstream unwrap otherwise); configure and map use the same test |
+| `nuri_scratch_resolve_target`, `nuri_scratch_add_window`, `nuri_scratch_configure_ws` (behind the five `nuri_ws_*` functions since the rule) | a child of a pinned window (`AddWindowTarget::NextTo` a pinned parent makes upstream unwrap otherwise); configure and map use the same test |
+| `nuri_rule_target` (was `nuri_scratch_rule_target`), `nuri_scratch_update_config`, `Scratchpads::from_config`, `nuri_scratch_attach_waiting` | the `open-pinned` rule, see below |
 | `nuri_scratch_interactive_move_begin`, `nuri_scratch_tile_render_pos`, `nuri_scratch_interactive_move_end` | a drag of a pinned window, the `Starting` move in `refresh`, the drop back into a pinned layer |
 | `nuri_scratch_move_to_output`, `Monitor::nuri_scratch_move_to_workspace` | `move-window-to-monitor` (stays pinned), `move-window-to-workspace` (unpins), by id |
 | `Layout::nuri_workspaces()` | `src/input/move_grab.rs` finds a pinned window as floating, so a titlebar or touch drag does not take it for a tiled window |
@@ -839,6 +840,9 @@ marks, 22 lines (`mod pinned;`, six two-line hooks of stage 1, below, and four o
 focus trio and `add_window`); `src/layout/monitor.rs` 2 marks, 3 lines (the `mod pinned_layer;`
 and the hook in `workspace_switch_gesture_end`); `src/input/mod.rs` 2 (`mod nuri_pinned;` and one `do_action` arm);
 `niri-config/src/binds.rs` 2 (the two `Action` variants and the IPC conversion);
+`niri-config/src/window_rule.rs` 1 (the `open_pinned` field; plus one line in the snapshot of
+`niri-config/src/lib.rs`); `src/window/mod.rs` 3 (the resolved field, its resolution, and
+`nuri_pinned_implies_floating()` after the loop);
 `niri-ipc/src/lib.rs` 1 (`Action::ToggleWindowPinned`, additive); `src/layout/tests.rs` 5 (the
 module, the `Op`, its `apply` arm, the two `every_op` entries); `src/tests/mod.rs` 1.
 
@@ -921,6 +925,49 @@ At every upstream sync, on top of the scratchpad's list: check that the six func
 window to fullscreen by id (`grep -n 'workspaces_mut()' src/layout/mod.rs` and read the new
 ones), and that `Monitor::render_workspaces()` still draws floating windows with
 `render_floating` in two passes.
+
+### The open-pinned rule: configure and map
+
+Built 2026-12-12. No new line in `src/handlers/`: the existing `// nuri(scratchpad)` lines
+call broader fork functions.
+
+- **Map** (`src/handlers/compositor.rs`): the hook is now
+  `let workspace_id = (self.niri.layout).nuri_rule_target(&rules, toplevel, output.as_ref(), workspace_id);`.
+  It answers the scratchpad of `open-in-scratchpad`, else the id of the pinned layer of
+  `output` (else of the active monitor, else the one that waits without outputs) for an
+  `open-pinned` window whose pending state is neither fullscreen nor maximized, else upstream's
+  `workspace_id`. Upstream then builds `AddWindowTarget::Workspace(id)` unless the window has a
+  parent, `nuri_scratch_resolve_target()` recognises a pinned layer's id, and
+  `Layout::nuri_pinned_add_window()` adds the window (`nuri_pinned_add_by_rule()`).
+- **Configure** (`src/handlers/xdg_shell.rs`, five sites): one fork function per site,
+  `nuri_ws_initial(toplevel, &output, &rules, ws, wants_fullscreen, wants_maximized)` and
+  `nuri_ws_maximize` / `nuri_ws_unmaximize` / `nuri_ws_fullscreen` /
+  `nuri_ws_unfullscreen(&toplevel, output, rules, ws[, *is_pending_maximized])`. Each works
+  out whether the window will be normal after what its site does next, and calls
+  `nuri_scratch_configure_ws(.., normal)`. They exist because **the hook runs before the site
+  sets the pending state**, so the toplevel cannot be asked: `nuri_ws_initial` mirrors the two
+  conditions of `send_initial_configure()` (marked `nuri(pinned): mirrors`),
+  `nuri_ws_unmaximize` reads the pending Fullscreen state (that request leaves it alone), and
+  `nuri_ws_unfullscreen` gets `is_pending_maximized`, which is not in the pending state while
+  the window is pending fullscreen. **At every sync: re-read those five sites against the five
+  functions.**
+- **Upstream sends a floating window that opens fullscreen or maximized two kinds of bounds**:
+  the initial configure and the two "un" requests pass `is_floating` to
+  `configure_new_window()` (bounds of the working area), the fullscreen and maximize requests
+  pass `false` (bounds of a column), and after the map the window is in the scrolling space.
+  A test of "configure and map agree" must therefore compare the size for such a window and
+  the bounds only for one that stays floating.
+- **A default single-output test cannot tell the pinned layer from the workspace**: both size
+  a floating window against the same working area. The client test shows a scratchpad of half
+  the height, where new windows open, so every wrong choice shows as 540 against 1080.
+- **The layer must exist at the first configure** (the hook has `&self`): `Pinned::by_rule` on
+  the layout's holder, set from the config (`config_opens_pinned()`), and
+  `Layout::nuri_pinned_ensure_for_rule()` at `update_config` and after `add_output` /
+  `remove_output` (inside `nuri_scratch_attach_waiting`).
+- **Upstream's focus rule for a new window** is `Workspace::add_tile`:
+  `activate.map_smart(|| !self.is_active_pending_fullscreen())`, and only `Yes` switches the
+  monitor (`activate.map_smart(|| false)` in `Layout::add_window`). `nuri_pinned_add_by_rule()`
+  mirrors both and adds "no scratchpad shown" to the smart case.
 
 ### Stage 2 as built: the focus routing
 

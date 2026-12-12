@@ -244,6 +244,34 @@ mod tests {
         assert_eq!(rule.open_on_workspace, None);
     }
 
+    // nuri(pinned): the open-pinned window rule (here with the fork's other parse tests).
+    #[test]
+    fn parses_the_open_pinned_rule() {
+        let config = Config::parse_mem(
+            r##"
+            window-rule {
+                match title="^Picture-in-Picture$"
+                open-pinned true
+                default-floating-position x=16 y=16 relative-to="bottom-right"
+            }
+            window-rule {
+                match app-id="^mpv$"
+                open-pinned false
+            }
+            window-rule {
+                match app-id="^foot$"
+            }
+            "##,
+        )
+        .unwrap();
+        let pinned: Vec<_> = config.window_rules.iter().map(|rule| rule.open_pinned).collect();
+        assert_eq!(pinned, [Some(true), Some(false), None]);
+
+        // The argument is required and is a boolean.
+        assert!(Config::parse_mem("window-rule { open-pinned; }").is_err());
+        assert!(Config::parse_mem(r#"window-rule { open-pinned "yes"; }"#).is_err());
+    }
+
     #[test]
     fn shares_take_integers_and_decimals_up_to_one() {
         for option in ["height", "width"] {

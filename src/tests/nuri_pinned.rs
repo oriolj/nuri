@@ -388,23 +388,22 @@ fn a_dialog_of_a_pinned_window_under_a_shown_scratchpad() {
     assert!(workspace_ids(&mut f).is_empty());
     assert_eq!(window_ids(&mut f).len(), 3);
 
-    // A known limit: a child that asks to be maximized before it maps is first sized for the
-    // pinned layer (the whole output), since the hook cannot see the request; it opens in the
-    // console, as a window that cannot float does, and is sized again for it there.
+    // A child that asks to be maximized before it maps cannot float: it is sized for the
+    // console, where it opens, and not for the pinned layer (the whole output).
     let (child, _, _) = create_window(&mut f, id, None, Some(&parent_toplevel));
     f.client(id).window(&child).set_maximized();
     f.roundtrip(id);
     let configure = f.client(id).window(&child).format_recent_configures();
     assert_eq!(
         configure,
-        "size: 1920 × 1080, bounds: 1888 × 1048, states: [Maximized]"
+        "size: 1920 × 540, bounds: 1888 × 508, states: [Maximized]"
     );
     map(&mut f, id, &child);
     assert_eq!(pinned_ids(&mut f).len(), 2);
     assert!(workspace_ids(&mut f).is_empty());
     assert_eq!(window_ids(&mut f).len(), 4);
     let configure = f.client(id).window(&child).format_recent_configures();
-    assert!(configure.contains("size: 1920 × 540"), "{configure}");
+    assert!(!configure.contains("1080"), "{configure}");
 }
 
 #[test]
@@ -514,4 +513,383 @@ fn closing_the_last_pinned_window_leaves_the_layer() {
     assert!(window_ids(&mut f).is_empty());
     let mon = f.niri().layout.monitors().next().unwrap();
     assert!(mon.nuri_pinned().is_some_and(|ws| !ws.has_windows()));
+}
+
+// The open-pinned window rule.
+
+const RULE_CONFIG: &str = r#"
+scratchpad "console" {
+    height 0.5
+}
+
+workspace "named"
+
+window-rule {
+    match title="^pip$"
+    open-pinned true
+    default-floating-position x=16 y=16 relative-to="bottom-right"
+    default-column-width { fixed 320; }
+    default-window-height { fixed 180; }
+}
+
+window-rule {
+    match title="^quiet$"
+    open-pinned true
+    open-focused false
+}
+
+window-rule {
+    match title="^eager$"
+    open-pinned true
+    open-focused true
+}
+
+window-rule {
+    match title="^console$"
+    open-pinned true
+    open-in-scratchpad "console"
+}
+
+window-rule {
+    match title="^second$"
+    open-pinned true
+    open-on-output "headless-2"
+}
+
+window-rule {
+    match title="^named$"
+    open-pinned true
+    open-on-workspace "named"
+}
+
+window-rule {
+    match title="^tiled-pip$"
+    open-pinned true
+    open-floating false
+}
+
+window-rule {
+    match title="^not$"
+    open-pinned true
+}
+
+window-rule {
+    match title="^not$"
+    open-pinned false
+}
+"#;
+
+fn rule_fixture() -> (Fixture, ClientId) {
+    let mut f = Fixture::with_config(Config::parse_mem(RULE_CONFIG).unwrap());
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    (f, id)
+}
+
+type Request = fn(&super::client::Window);
+
+/// Creates a window with a title; `before` runs before its initial commit and each of `after`
+/// after its first configure, with a roundtrip each. Returns its last configure.
+fn create_with(
+    f: &mut Fixture,
+    id: ClientId,
+    title: &str,
+    before: Option<Request>,
+    after: &[Request],
+) -> (WlSurface, String) {
+    let window = f.client(id).create_window();
+    let surface = window.surface.clone();
+    window.set_title(title);
+    if let Some(before) = before {
+        before(window);
+    }
+    window.commit();
+    f.roundtrip(id);
+    for request in after {
+        request(f.client(id).window(&surface));
+        f.roundtrip(id);
+    }
+    let configures = f.client(id).window(&surface).format_recent_configures();
+    let last = configures.lines().last().unwrap_or_default().to_owned();
+    (surface, last)
+}
+
+/// Maps the window and returns its niri id and the configures it got after the map.
+fn map_new(f: &mut Fixture, id: ClientId, surface: &WlSurface) -> (u64, String) {
+    let before = window_ids(f);
+    map(f, id, surface);
+    let new = window_ids(f).into_iter().find(|id| !before.contains(id));
+    let configures = f.client(id).window(surface).format_recent_configures();
+    (new.unwrap(), configures)
+}
+
+fn open_titled(f: &mut Fixture, id: ClientId, title: &str) -> u64 {
+    let (surface, _) = create_with(f, id, title, None, &[]);
+    map_new(f, id, &surface).0
+}
+
+/// The ids of the windows in the console, the only scratchpad: neither pinned nor on a
+/// workspace.
+fn console_ids(f: &mut Fixture) -> Vec<u64> {
+    let (pinned, on_workspaces) = (pinned_ids(f), workspace_ids(f));
+    let mut ids = window_ids(f);
+    ids.retain(|id| !pinned.contains(id) && !on_workspaces.contains(id));
+    ids.sort();
+    ids
+}
+
+/// The ids of the windows pinned on the output.
+fn pinned_on(f: &mut Fixture, n: u8) -> Vec<u64> {
+    let output = f.niri_output(n);
+    let mon = f.niri().layout.monitor_for_output(&output).unwrap();
+    let mut ids: Vec<_> = (mon.nuri_pinned().into_iter())
+        .flat_map(|ws| ws.windows().map(|mapped| mapped.id().get()))
+        .collect();
+    ids.sort();
+    ids
+}
+
+#[test]
+fn the_rule_opens_the_first_window_pinned() {
+    let (mut f, id) = rule_fixture();
+    let (_, _, a) = open(&mut f, id);
+
+    // Sized as a floating window with the rule's default size, with the output as bounds.
+    let (surface, configure) = create_with(&mut f, id, "pip", None, &[]);
+    assert_eq!(configure, "size: 320 × 180, bounds: 1920 × 1080, states: []");
+    let (pip, after) = map_new(&mut f, id, &surface);
+    assert_eq!(pinned_ids(&mut f), [pip]);
+    assert_eq!(workspace_ids(&mut f), [a]);
+    assert_eq!(ipc_windows(&mut f), [(a, true, false), (pip, false, true)]);
+    // It was not sized again.
+    assert!(!after.contains("bounds: 1888"), "{after}");
+
+    // At the rule's default-floating-position (the window made itself 200 × 200).
+    let mon = f.niri().layout.monitors().next().unwrap();
+    let pos = (mon.nuri_pinned().unwrap().tiles_with_render_positions())
+        .map(|(_, pos, _)| pos)
+        .next();
+    assert_eq!(pos, Some(Point::from((1704., 864.))));
+
+    // As a new window does, it takes the keyboard.
+    assert_eq!(keyboard_window(&mut f, id), Some(pip));
+
+    // Only at the map: a window that gets the title later is not pinned.
+    let (surface, _, late) = open(&mut f, id);
+    f.client(id).window(&surface).set_title("pip");
+    f.client(id).window(&surface).commit();
+    f.double_roundtrip(id);
+    assert_eq!(pinned_ids(&mut f), [pip]);
+    assert!(workspace_ids(&mut f).contains(&late));
+}
+
+#[test]
+fn the_rule_sizes_the_window_for_where_it_opens() {
+    // Under a shown console of half the height, the pinned layer and the place where other
+    // new windows open (the console) differ in size, so a configure for the wrong one shows.
+    type Case = (&'static str, Option<Request>, &'static [Request], &'static str, bool);
+    let cases: &[Case] = &[
+        (
+            "normal",
+            None,
+            &[],
+            "size: 320 × 180, bounds: 1920 × 1080, states: []",
+            true,
+        ),
+        (
+            "fullscreen from the start",
+            Some(|w| w.set_fullscreen(None)),
+            &[],
+            "size: 1920 × 1080, bounds: 1920 × 540, states: [Fullscreen]",
+            false,
+        ),
+        (
+            "maximized from the start",
+            Some(|w| w.set_maximized()),
+            &[],
+            "size: 1920 × 540, bounds: 1920 × 540, states: [Maximized]",
+            false,
+        ),
+        (
+            "fullscreen before the map",
+            None,
+            &[|w| w.set_fullscreen(None)],
+            "size: 1920 × 1080, bounds: 1888 × 508, states: [Fullscreen]",
+            false,
+        ),
+        (
+            "maximized before the map",
+            None,
+            &[|w| w.set_maximized()],
+            "size: 1920 × 540, bounds: 1888 × 508, states: [Maximized]",
+            false,
+        ),
+        (
+            "fullscreen and back",
+            None,
+            &[|w| w.set_fullscreen(None), |w| w.unset_fullscreen()],
+            "size: 320 × 180, bounds: 1920 × 1080, states: []",
+            true,
+        ),
+        (
+            "maximized and back",
+            Some(|w| w.set_maximized()),
+            &[|w| w.unset_maximized()],
+            "size: 320 × 180, bounds: 1920 × 1080, states: []",
+            true,
+        ),
+        (
+            "maximized, fullscreen, and back to maximized",
+            None,
+            &[|w| w.set_maximized(), |w| w.set_fullscreen(None), |w| w.unset_fullscreen()],
+            "size: 1920 × 540, bounds: 1920 × 540, states: [Maximized]",
+            false,
+        ),
+        (
+            "fullscreen, maximized, no longer maximized: still fullscreen",
+            None,
+            &[|w| w.set_fullscreen(None), |w| w.set_maximized(), |w| w.unset_maximized()],
+            "size: 1920 × 1080, bounds: 1920 × 540, states: [Fullscreen]",
+            false,
+        ),
+    ];
+
+    for (name, before, after, expected, opens_pinned) in cases {
+        let (mut f, id) = rule_fixture();
+        let (_, _, a) = open(&mut f, id);
+        f.niri().layout.toggle_scratchpad("console");
+        f.niri_complete_animations();
+        let output = f.niri_output(1);
+        assert!(f.niri().layout.nuri_scratch_is_shown_on(&output));
+
+        let (surface, configure) = create_with(&mut f, id, "pip", *before, after);
+        assert_eq!(configure, *expected, "{name}");
+        let (pip, after_map) = map_new(&mut f, id, &surface);
+        // The map and the configure agree: it opens there, and what it is sent afterwards
+        // has the same bounds (pinned) or the same size (fullscreen or maximized; upstream
+        // sends such a window the bounds of a floating window first and of a tiled one then).
+        if *opens_pinned {
+            assert_eq!(pinned_ids(&mut f), [pip], "{name}");
+            assert!(console_ids(&mut f).is_empty(), "{name}");
+        } else {
+            assert!(pinned_ids(&mut f).is_empty(), "{name}");
+            assert_eq!(console_ids(&mut f), [pip], "{name}");
+        }
+        let mut parts = expected.split(", ");
+        let (size, bounds) = (parts.next().unwrap(), parts.next().unwrap());
+        for line in after_map.lines() {
+            let same = if *opens_pinned { bounds } else { size };
+            assert!(line.contains(same), "{name}: {after_map}");
+        }
+        assert_eq!(workspace_ids(&mut f), [a], "{name}");
+        // A new window does not take the focus from the shown scratchpad by opening pinned
+        // under it, and the scratchpad stays.
+        assert!(f.niri().layout.nuri_scratch_is_shown_on(&output), "{name}");
+        if *opens_pinned {
+            assert_ne!(keyboard_window(&mut f, id), Some(pip), "{name}");
+        }
+    }
+}
+
+#[test]
+fn the_rule_and_the_keyboard_focus() {
+    // open-focused false: pinned, and the keyboard stays where it was.
+    let (mut f, id) = rule_fixture();
+    let (_, _, a) = open(&mut f, id);
+    let quiet = open_titled(&mut f, id, "quiet");
+    assert_eq!(pinned_ids(&mut f), [quiet]);
+    assert_eq!(keyboard_window(&mut f, id), Some(a));
+
+    // Over a fullscreen window, a new pinned window does not take the keyboard by itself
+    // (as a new window of the workspace would not)...
+    f.niri_state().do_action(Action::FullscreenWindow, false, InputTime::now());
+    f.double_roundtrip(id);
+    let pip = open_titled(&mut f, id, "pip");
+    assert_eq!(pinned_ids(&mut f), [quiet, pip]);
+    assert_eq!(keyboard_window(&mut f, id), Some(a));
+    // ...and it does with open-focused true.
+    let eager = open_titled(&mut f, id, "eager");
+    assert_eq!(pinned_ids(&mut f), [quiet, pip, eager]);
+    assert_eq!(keyboard_window(&mut f, id), Some(eager));
+
+    // open-focused true under a shown scratchpad: the scratchpad hides, as it does when a
+    // window of a workspace is focused.
+    let (mut f, id) = rule_fixture();
+    let (_, _, _) = open(&mut f, id);
+    f.niri().layout.toggle_scratchpad("console");
+    f.niri_complete_animations();
+    let eager = open_titled(&mut f, id, "eager");
+    let output = f.niri_output(1);
+    assert!(!f.niri().layout.nuri_scratch_is_shown_on(&output));
+    assert_eq!(keyboard_window(&mut f, id), Some(eager));
+}
+
+#[test]
+fn the_rule_and_the_other_rules() {
+    let (mut f, id) = rule_fixture();
+    f.add_output(2, (1280, 720));
+    let (_, _, a) = open(&mut f, id);
+
+    // open-on-output: pinned on that output; the focused output does not change.
+    let (surface, configure) = create_with(&mut f, id, "second", None, &[]);
+    assert_eq!(configure, "size: 0 × 0, bounds: 1280 × 720, states: []");
+    let (second, _) = map_new(&mut f, id, &surface);
+    assert_eq!(pinned_on(&mut f, 2), [second]);
+    assert!(pinned_on(&mut f, 1).is_empty());
+    assert_eq!(keyboard_window(&mut f, id), Some(a));
+
+    // open-on-workspace is ignored: a pinned window is on no workspace.
+    let named = open_titled(&mut f, id, "named");
+    assert_eq!(pinned_on(&mut f, 1), [named]);
+    assert_eq!(workspace_ids(&mut f), [a]);
+
+    // open-in-scratchpad wins.
+    let console = open_titled(&mut f, id, "console");
+    assert_eq!(console_ids(&mut f), [console]);
+    assert_eq!(pinned_on(&mut f, 1), [named]);
+
+    // open-pinned implies floating, also against open-floating false.
+    let (surface, configure) = create_with(&mut f, id, "tiled-pip", None, &[]);
+    assert_eq!(configure, "size: 0 × 0, bounds: 1920 × 1080, states: []");
+    let (tiled_pip, _) = map_new(&mut f, id, &surface);
+    assert_eq!(pinned_on(&mut f, 1), [named, tiled_pip]);
+
+    // The last matching rule decides: open-pinned false.
+    let not = open_titled(&mut f, id, "not");
+    assert_eq!(workspace_ids(&mut f), [a, not]);
+    assert_eq!(ipc_windows(&mut f).iter().find(|win| win.0 == not), Some(&(not, true, false)));
+
+    // A window with a parent on a workspace follows its parent: next to it, not pinned.
+    let (_, parent_toplevel, parent) = open(&mut f, id);
+    let (child, _, _) = create_window(&mut f, id, Some("pip"), Some(&parent_toplevel));
+    let (child, _) = map_new(&mut f, id, &child);
+    assert_eq!(workspace_ids(&mut f), [a, not, parent, child]);
+    assert_eq!(pinned_on(&mut f, 1), [named, tiled_pip]);
+
+    // open-on-workspace counts again for a window that opens fullscreen or maximized, so not pinned.
+    // (The named workspace is the one the windows above are on; open from the next one.)
+    f.niri().layout.switch_workspace_down();
+    let requests: [Request; 2] = [|w| w.set_fullscreen(None), |w| w.set_maximized()];
+    for request in requests {
+        let (surface, _) = create_with(&mut f, id, "named", Some(request), &[]);
+        let (win, _) = map_new(&mut f, id, &surface);
+        let mut workspaces = f.niri().layout.workspaces();
+        let ws = workspaces.find(|(_, _, ws)| ws.windows().any(|m| m.id().get() == win));
+        let (_, _, ws) = ws.unwrap();
+        assert_eq!(ws.name().map(String::as_str), Some("named"));
+    }
+    assert_eq!(pinned_on(&mut f, 1), [named, tiled_pip]);
+}
+
+#[test]
+fn the_rule_without_outputs() {
+    let mut f = Fixture::with_config(Config::parse_mem(RULE_CONFIG).unwrap());
+    let id = f.add_client();
+    let pip = open_titled(&mut f, id, "pip");
+    assert_eq!(pinned_ids(&mut f), [pip]);
+    assert!(workspace_ids(&mut f).is_empty());
+
+    f.add_output(1, (1920, 1080));
+    assert_eq!(pinned_on(&mut f, 1), [pip]);
+    assert!(workspace_ids(&mut f).is_empty());
 }
