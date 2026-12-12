@@ -41,6 +41,8 @@ Nothing is pinned until you use the action or a window opens by such a rule: the
 - a tiled window is floated first, as `toggle-window-floating` does (its floating size and position), and then pinned;
 - a fullscreen or maximized window, a window in a [scratchpad](scratchpads.md) and a window that is being dragged are not pinned (the action does nothing).
 
+Its open floating dialogs are pinned with it, above it (on the workspace they would be hidden behind it); unpinning it leaves them pinned.
+
 The window keeps the keyboard focus when it is pinned.
 The same bind unpins: **on the focused pinned window, `toggle-window-pinned` unpins it.**
 The unpinned window lands on the current workspace of its monitor, floating, in the same place, still focused.
@@ -107,7 +109,7 @@ The focus goes **back to the workspace** when:
 
 - you switch workspaces, by an action or by a swipe that ends on another workspace (a swipe that settles back keeps it); the window of the new workspace is focused;
 - a window of a workspace is activated (a click, `focus-window`, Alt-Tab, focus-follows-mouse);
-- a new window opens and takes the focus (new windows open on the workspace, never pinned);
+- a new window opens and takes the focus (new windows open on the workspace, never pinned); a dialog of a window of the workspace does not take it, since its parent does not have it, unless it has `open-focused true` or an activation token;
 - a scratchpad is shown, or the overview opens;
 - the last pinned window is closed, unpinned or moved away (with other pinned windows left, the focus goes to the next one);
 - you press `focus-tiling` or `switch-focus-between-floating-and-tiling`: the way out by keyboard.
@@ -179,6 +181,7 @@ A dialog or other child window of a pinned window would be hidden behind its par
 - a child that opens tiled (`open-floating false`), fullscreen or maximized opens on the current workspace of the parent's monitor (or the scratchpad shown there), and the parent stays pinned. Its first configure is sized for that place.
 
 A pinned dialog takes the focus when its parent has it, as a dialog of a focused window does anywhere.
+With `open-focused true` or an activation token it always takes it (not in the overview), and its monitor becomes the focused one.
 
 ### Monitors
 

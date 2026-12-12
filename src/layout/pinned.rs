@@ -43,7 +43,7 @@ use niri_config::PresetSize;
 use smithay::output::Output;
 use smithay::utils::{Logical, Point};
 
-use super::monitor::Monitor;
+use super::monitor::{Monitor, MonitorAddWindowTarget};
 use super::scratchpad::monitors_mut;
 use super::scratchpad::Scratchpads;
 use super::workspace::{Workspace, WorkspaceAddWindowTarget, WorkspaceId};
@@ -345,9 +345,16 @@ impl<W: LayoutElement> Monitor<W> {
     /// window that takes the focus on the active workspace takes it from the pinned layer.
     /// (One that also switches the workspace did so in `activate_workspace()`; a "smart"
     /// activation does not go through there.) A window that opens without the focus leaves it
-    /// where it is.
-    pub(super) fn nuri_pinned_window_added(&mut self, id: &W::Id, activate: ActivateWindow) {
-        if matches!(activate, ActivateWindow::No) {
+    /// where it is, and so does a "smart" dialog: it takes the focus from its parent only, and
+    /// its parent on the workspace does not have it while the layer does.
+    pub(super) fn nuri_pinned_window_added(
+        &mut self,
+        id: &W::Id,
+        target: MonitorAddWindowTarget<W>,
+        activate: ActivateWindow,
+    ) {
+        let is_dialog = matches!(target, MonitorAddWindowTarget::NextTo(_));
+        if !activate.map_smart(|| !is_dialog) {
             return;
         }
         let ws = self.active_workspace_ref();
@@ -638,6 +645,20 @@ impl<W: LayoutElement> Layout<W> {
     }
 }
 
+/// The floating dialogs of a window in its workspace, and theirs, bottom first. (Not a
+/// fullscreen or maximized one: it is not in the floating space.)
+fn floating_descendants<W: LayoutElement>(ws: &Workspace<W>, window: &W::Id) -> Vec<W::Id> {
+    let mut family: Vec<&W> = ws.windows().filter(|win| win.id() == window).collect();
+    // The floating space keeps a dialog above its parent, so bottom first finds them all.
+    let floating: Vec<&W> = ws.floating().tiles().map(|tile| tile.window()).collect();
+    for win in floating.into_iter().rev() {
+        if family.iter().any(|parent| win.is_child_of(parent)) {
+            family.push(win);
+        }
+    }
+    family.iter().skip(1).map(|win| win.id().clone()).collect()
+}
+
 /// Adds a floating tile to a pinned layer, on top, where its stored position says.
 fn add_floating<W: LayoutElement>(ws: &mut Workspace<W>, removed: RemovedTile<W>) {
     ws.add_tile(
@@ -681,6 +702,8 @@ impl<W: LayoutElement> Layout<W> {
     /// Pinning: a floating window moves into the pinned layer where it is; a tiled one is
     /// floated first, as `toggle-window-floating` does. Refused: a fullscreen or maximized
     /// window, a window in a scratchpad, and a window being dragged.
+    ///
+    /// The floating dialogs of the window are pinned with it, above it.
     ///
     /// The focused window stays focused when it is pinned: its layer takes the keyboard focus.
     /// Another window, pinned by id, leaves the focus where it is.
@@ -736,22 +759,28 @@ impl<W: LayoutElement> Layout<W> {
         if !ws.is_floating(id) {
             return false;
         }
+        // Its open dialogs go with it, as one that opens later does: on the workspace they
+        // would be hidden behind it.
+        let dialogs = floating_descendants(ws, id);
 
         let mon_idx = (self.nuri_monitors().iter())
             .position(|mon| mon.workspaces.iter().any(|ws| ws.has_window(id)));
         // Of its own monitor, the active one or not: a monitor's focus is its own.
-        let was_focused = mon_idx.is_some_and(|idx| {
-            let focused = self.nuri_monitors()[idx].active_window();
-            focused.is_some_and(|win| win.id() == id)
-        });
-        let Some(removed) = self.remove_window(id, Transaction::new()) else {
-            return false;
-        };
-        let Some(idx) = mon_idx else {
-            add_floating(self.nuri_pinned_ensure_no_outputs(), removed);
-            return true;
-        };
-        monitors_mut(&mut self.monitor_set)[idx].nuri_pinned_put_tile(removed, was_focused);
+        let focused = mon_idx
+            .and_then(|idx| self.nuri_monitors()[idx].active_window())
+            .map(|win| win.id().clone());
+        // The window first: adding puts a window on top.
+        for id in std::iter::once(id).chain(&dialogs) {
+            let Some(removed) = self.remove_window(id, Transaction::new()) else {
+                return false;
+            };
+            let Some(idx) = mon_idx else {
+                add_floating(self.nuri_pinned_ensure_no_outputs(), removed);
+                continue;
+            };
+            let was_focused = focused.as_ref() == Some(id);
+            monitors_mut(&mut self.monitor_set)[idx].nuri_pinned_put_tile(removed, was_focused);
+        }
         true
     }
 
@@ -814,6 +843,9 @@ impl<W: LayoutElement> Layout<W> {
                     .any(|win| win.id() == window);
                 self.nuri_pinned_unpin(window, was_focused);
             }
+            // Without an id the request is for a window that is being dragged, if there is one
+            // (`Layout::focus()`), and not for the pinned window that has the focus under it.
+            None if matches!(self.interactive_move, Some(InteractiveMoveState::Moving(_))) => (),
             None => {
                 let focused = (self.active_monitor_ref())
                     .and_then(|mon| mon.nuri_pinned_focused_window())
@@ -967,8 +999,14 @@ impl<W: LayoutElement> Layout<W> {
             );
         };
 
+        let id = window.id().clone();
         let target = WorkspaceAddWindowTarget::NextTo(parent);
         ws.nuri_add_new_window(window, target, activate, width, is_full_width, true);
+        // An activation token or `open-focused true`: focused whether its parent is or not. (A
+        // "smart" dialog of the focused window is in a layer that has the focus already.)
+        if matches!(activate, ActivateWindow::Yes) {
+            self.nuri_pinned_activate_window(&id, false);
+        }
 
         let output = output?;
         self.outputs().find(|o| **o == output)

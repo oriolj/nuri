@@ -1003,8 +1003,10 @@ Built 2026-12-12 as approach X of the analysis in the next section.
   `pinned_drop_stale_focus(new active id)`, new hook (by field and id: the gesture is
   borrowed there, so no `Monitor` method can be called); `Layout::activate_window*` →
   `nuri_pinned_unfocus_for(window)` in the existing callee; `Layout::add_window` →
-  `Monitor::nuri_pinned_window_added(&id, activate)`, new hook after `mon.add_window`, which
-  clears if the new window became the active window of the active workspace; `Scratchpads::show()`;
+  `Monitor::nuri_pinned_window_added(&id, target, activate)`, new hook after `mon.add_window`, which
+  clears if the new window became the active window of the active workspace (not for a "smart"
+  dialog, `NextTo`: upstream compares its parent with the workspace's own selection, which does
+  not have the keyboard while the layer does); `Scratchpads::show()`;
   `nuri_scratch_hide_for_overview`; `Pinned::window_left()` when the layer empties;
   `focus_tiling` and `switch_focus_floating_tiling`, new hooks.
 - **Set by**: `Layout::nuri_pinned_pin` (if the window was `Layout::focus()` of its monitor),
@@ -1013,7 +1015,7 @@ Built 2026-12-12 as approach X of the analysis in the next section.
   `focus_floating` / `switch_focus_floating_tiling` (new hooks). All through
   `Monitor::nuri_pinned_take_focus()`, which refuses in the overview and with an empty layer. (The
   dialog of a focused pinned window needs no call: it becomes the active window of a layer that
-  already has the focus.)
+  already has the focus. One with `ActivateWindow::Yes` does: `nuri_pinned_add_window()` activates it.)
 
 What it taught:
 

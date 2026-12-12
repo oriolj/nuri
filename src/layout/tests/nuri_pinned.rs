@@ -2191,6 +2191,26 @@ fn a_drag_that_ends_tiled_or_in_a_scratchpad_unpins() {
     assert_eq!(pinned(&layout), []);
     assert_eq!(ws_of(&layout, 2), at(1, 0, false));
 
+    // Also with another pinned window, which stays where it is: the layer keeps the focus
+    // while the drag has taken the focused window out of it.
+    for op in [
+        Op::ToggleWindowFloating { id: None },
+        Op::SetWindowFloating {
+            id: None,
+            floating: false,
+        },
+    ] {
+        let mut layout = pinned_at_40_60();
+        check_ops_on_layout(&mut layout, [add_floating(4), pin(4), Op::FocusWindow(2)]);
+        check_ops_on_layout(&mut layout, drag(2, 1, (60., 100.), (360., 300.)));
+        check_ops_on_layout(
+            &mut layout,
+            [op, Op::InteractiveMoveEnd { window: 2 }, Op::CompleteAnimations],
+        );
+        assert_eq!(pinned(&layout), [pinned_on(1, &[4])]);
+        assert_eq!(ws_of(&layout, 2), at(1, 0, false));
+    }
+
     // Dropped on a monitor that shows a scratchpad: it joins the scratchpad.
     let mut layout = pinned_at_40_60();
     check_ops_on_layout(&mut layout, drag(2, 1, (60., 100.), (360., 300.)));
@@ -2593,6 +2613,118 @@ fn a_child_of_a_pinned_window() {
     check_ops_on_layout(&mut layout, [Op::RemoveOutput(1), child(false)]);
     assert_eq!(pinned(&layout), [(None, vec![2])]);
     assert_eq!(on_workspaces(&layout), [1, 3]);
+}
+
+/// Maps a floating window 5 next to its parent, with this activation.
+fn add_dialog(layout: &mut Layout<TestWindow>, parent: usize, activate: ActivateWindow) {
+    let mut params = TestWindowParams::new(5);
+    params.is_floating = true;
+    params.parent_id = Some(parent);
+    let target = AddWindowTarget::NextTo(&parent);
+    layout.add_window(TestWindow::new(params), target, None, None, false, true, activate);
+    layout.verify_invariants();
+}
+
+#[test]
+fn a_dialog_of_a_pinned_window_that_asks_for_the_focus() {
+    // An activation token or open-focused true: focused, also when its parent is not, and its
+    // monitor becomes the active one.
+    let mut layout = pinned_at_40_60();
+    check_ops_on_layout(&mut layout, [Op::FocusTiling, Op::AddOutput(2), Op::FocusOutput(2)]);
+    add_dialog(&mut layout, 2, ActivateWindow::Yes);
+    assert_eq!(pinned(&layout), [pinned_on(1, &[5, 2])]);
+    assert_eq!(focus_id(&layout), Some(5));
+    assert!(pinned_focused(&layout));
+
+    // Without asking, or asking not to be focused, it does not take the focus from another
+    // window.
+    for activate in [ActivateWindow::Smart, ActivateWindow::No] {
+        let mut layout = pinned_at_40_60();
+        check_ops_on_layout(&mut layout, [Op::FocusTiling]);
+        add_dialog(&mut layout, 2, activate);
+        assert_eq!(pinned(&layout), [pinned_on(1, &[5, 2])]);
+        assert_eq!(focus_id(&layout), Some(1));
+    }
+}
+
+#[test]
+fn pinning_a_window_takes_its_open_dialogs_along() {
+    // Window 2 floats with a dialog (5), which has one of its own (4); 3 is unrelated.
+    let dialogs = || {
+        let mut layout = check_ops([Op::AddOutput(1), add(1), add_floating(2), add_floating(3)]);
+        check_ops_on_layout(&mut layout, [Op::FocusWindow(2)]);
+        add_dialog(&mut layout, 2, ActivateWindow::Smart);
+        let mut params = TestWindowParams::new(4);
+        params.is_floating = true;
+        params.parent_id = Some(5);
+        let op = Op::AddWindowNextTo {
+            params,
+            next_to_id: 5,
+        };
+        check_ops_on_layout(&mut layout, [op, Op::CompleteAnimations]);
+        assert_eq!(focus_id(&layout), Some(4));
+        layout
+    };
+
+    // With the focus on the window: it keeps it, and the dialogs are above it.
+    let mut layout = dialogs();
+    check_ops_on_layout(
+        &mut layout,
+        [Op::FocusWindow(2), Op::NuriToggleWindowPinned { id: None }],
+    );
+    assert_eq!(pinned(&layout), [pinned_on(1, &[4, 5, 2])]);
+    assert_eq!(on_workspaces(&layout), [1, 3]);
+    assert_eq!(focus_id(&layout), Some(2));
+
+    // By id, with the focus on a dialog: that one keeps it.
+    let mut layout = dialogs();
+    check_ops_on_layout(&mut layout, [pin(2)]);
+    assert_eq!(pinned(&layout), [pinned_on(1, &[4, 5, 2])]);
+    assert_eq!(focus_id(&layout), Some(4));
+    assert!(pinned_focused(&layout));
+
+    // By id, with the focus elsewhere: it stays there.
+    let mut layout = dialogs();
+    check_ops_on_layout(&mut layout, [Op::FocusWindow(3), pin(2)]);
+    assert_eq!(pinned(&layout), [pinned_on(1, &[4, 5, 2])]);
+    assert_eq!(focus_id(&layout), Some(3));
+
+    // A dialog pinned itself leaves its parent on the workspace; a tiled dialog stays too.
+    let mut layout = dialogs();
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::SetWindowFloating {
+                id: Some(4),
+                floating: false,
+            },
+            pin(5),
+        ],
+    );
+    assert_eq!(pinned(&layout), [pinned_on(1, &[5])]);
+
+    // Without outputs.
+    let mut layout = dialogs();
+    check_ops_on_layout(&mut layout, [Op::RemoveOutput(1), pin(2)]);
+    assert_eq!(pinned(&layout), [(None, vec![4, 5, 2])]);
+}
+
+#[test]
+fn a_dialog_of_the_window_under_a_focused_pinned_window() {
+    // Its parent does not have the focus, so it does not take it from the pinned window, as a
+    // dialog of an unfocused window does not anywhere; it is the workspace's selection.
+    let mut layout = focused_pinned();
+    assert_eq!(under_selection(&layout), Some(3));
+    add_dialog(&mut layout, 3, ActivateWindow::Smart);
+    assert_eq!(focus_id(&layout), Some(2));
+    assert!(pinned_focused(&layout));
+    assert_eq!(under_selection(&layout), Some(5));
+
+    // With an activation token or open-focused true it does.
+    let mut layout = focused_pinned();
+    add_dialog(&mut layout, 3, ActivateWindow::Yes);
+    assert_eq!(focus_id(&layout), Some(5));
+    assert!(!pinned_focused(&layout));
 }
 
 #[test]

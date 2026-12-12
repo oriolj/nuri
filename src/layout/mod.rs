@@ -1084,7 +1084,7 @@ impl<W: LayoutElement> Layout<W> {
                     is_floating,
                 );
                 // nuri(pinned): a new window that takes the focus takes it from a pinned one.
-                mon.nuri_pinned_window_added(&id, activate);
+                mon.nuri_pinned_window_added(&id, target, activate);
 
                 if activate.map_smart(|| false) {
                     *active_monitor_idx = mon_idx;
