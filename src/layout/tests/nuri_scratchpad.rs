@@ -69,64 +69,74 @@ pub(super) fn apply_in_scratchpad(op: &Op, layout: &mut Layout<TestWindow>) -> b
     }
 }
 
+/// `Op::ToggleScratchpad`: the toggle as the action runs it, so that the randomized tests run
+/// the `spawn-when-empty` decision too. The command it may return is not run.
+pub(super) fn toggle(layout: &mut Layout<TestWindow>, name: usize) {
+    let _command = layout.nuri_scratch_toggle(&format!("sp{name}"));
+}
+
 /// `Op::NuriScratchpadConfig`: a config reload whose only `scratchpad` section is this one (the
-/// other scratchpads go back to the defaults, as when their section is removed). The op has no
-/// width or position (they would add lines to an upstream file), so they follow from the
-/// height: the three heights give a narrow centred band, a bottom band of the full width and a
-/// narrow one of full height.
+/// other scratchpads go back to the defaults, as when their section is removed). The op has only
+/// a height (more would add lines to an upstream file), so the rest of the section follows from
+/// it, by this table: the three heights the op draws give a narrow centred band that spawns a
+/// command when it is shown empty, a bottom band of the full width that slides from the top, and
+/// a narrow one of full height.
 pub(super) fn apply_config(
     layout: &mut Layout<TestWindow>,
     name: usize,
     height: f64,
     layout_config: Option<Box<niri_config::LayoutPart>>,
 ) {
-    let (width, position) = if height == 0.3 {
-        (0.7, ScratchpadPosition::Center)
-    } else if height == 1. {
-        (0.6, ScratchpadPosition::Top)
-    } else {
-        (1., ScratchpadPosition::Bottom)
-    };
-    apply_band(layout, name, width, height, position, layout_config);
+    use ScratchpadPosition::{Bottom, Center, Top};
+
+    // Tenths of the height, width, position, slide-from-top, spawn-when-empty.
+    const SECTIONS: [(i32, f64, ScratchpadPosition, bool, bool); 3] = [
+        (3, 0.7, Center, false, true),
+        (5, 1., Bottom, true, false),
+        (10, 0.6, Top, false, false),
+    ];
+    let tenths = (height * 10.).round() as i32;
+    let section = SECTIONS.iter().find(|section| section.0 == tenths);
+    let &(_, width, position, slide, spawn) = section.unwrap_or(&SECTIONS[2]);
+
+    reload_with(layout, name, |config| {
+        band(width, height, position)(config);
+        config.slide_from_top = Some(niri_config::utils::Flag(slide));
+        config.spawn_when_empty = spawn.then(|| vec!["console".to_owned()]);
+        config.layout = layout_config.map(|part| niri_config::WorkspaceLayoutPart(*part));
+    });
 }
 
-/// A reload whose only section gives this scratchpad this height, from the top, at the full
-/// width.
-fn apply_height(
+/// A config reload whose only `scratchpad` section is that of scratchpad `spN`: the defaults,
+/// as `edit` changes them.
+fn reload_with(
     layout: &mut Layout<TestWindow>,
     name: usize,
-    height: f64,
-    layout_config: Option<Box<niri_config::LayoutPart>>,
-) {
-    apply_shares(layout, name, 1., height, layout_config);
-}
-
-/// The same with a width: a band at the top, centred sideways.
-fn apply_shares(
-    layout: &mut Layout<TestWindow>,
-    name: usize,
-    width: f64,
-    height: f64,
-    layout_config: Option<Box<niri_config::LayoutPart>>,
-) {
-    let position = ScratchpadPosition::Top;
-    apply_band(layout, name, width, height, position, layout_config);
-}
-
-fn apply_band(
-    layout: &mut Layout<TestWindow>,
-    name: usize,
-    width: f64,
-    height: f64,
-    position: ScratchpadPosition,
-    layout_config: Option<Box<niri_config::LayoutPart>>,
+    edit: impl FnOnce(&mut ScratchpadConfig),
 ) {
     let mut config = ScratchpadConfig::with_defaults(&format!("sp{name}"));
-    config.height = Some(niri_config::scratchpad::ScratchpadHeight(height));
-    config.width = Some(niri_config::scratchpad::ScratchpadWidth(width));
-    config.position = Some(position);
-    config.layout = layout_config.map(|part| niri_config::WorkspaceLayoutPart(*part));
+    edit(&mut config);
     reload_scratchpads(layout, vec![config]);
+    layout.verify_invariants();
+}
+
+/// For `reload_with()`: these shares of the width and the height, at this position.
+fn band(width: f64, height: f64, position: ScratchpadPosition) -> impl Fn(&mut ScratchpadConfig) {
+    use niri_config::scratchpad::ScratchpadShare;
+
+    move |config| {
+        config.width = Some(ScratchpadShare(width));
+        config.height = Some(ScratchpadShare(height));
+        config.position = Some(position);
+    }
+}
+
+/// For `reload_with()`: a band of this height at the top, with `slide-from-top` on or off.
+fn sliding(height: f64, slide: bool) -> impl Fn(&mut ScratchpadConfig) {
+    move |config| {
+        band(1., height, ScratchpadPosition::Top)(config);
+        config.slide_from_top = Some(niri_config::utils::Flag(slide));
+    }
 }
 
 /// A config reload with these `scratchpad` sections, as far as the scratchpads go.
@@ -1056,14 +1066,14 @@ fn backdrop_click_hides() {
     let output = output(&layout, 1);
 
     // Nothing shown: no backdrop.
-    assert!(!layout.nuri_scratch_hide_on_backdrop_click(&output, Point::from((1000., 300.))));
+    assert!(!layout.nuri_scratch_press_on_backdrop(&output, Point::from((1000., 300.))));
 
     show_sp1(&mut layout);
     // A click on the scratchpad's window is not a backdrop click.
-    assert!(!layout.nuri_scratch_hide_on_backdrop_click(&output, Point::from((100., 100.))));
+    assert!(!layout.nuri_scratch_press_on_backdrop(&output, Point::from((100., 100.))));
     assert_eq!(shown(&layout), shown_on(1, 1));
 
-    assert!(layout.nuri_scratch_hide_on_backdrop_click(&output, Point::from((1000., 300.))));
+    assert!(layout.nuri_scratch_press_on_backdrop(&output, Point::from((1000., 300.))));
     layout.verify_invariants();
     assert_eq!(shown(&layout), []);
     assert_eq!(focus_id(&layout), Some(1));
@@ -1585,7 +1595,7 @@ fn a_press_during_the_hide_animation_reaches_the_workspace_below() {
     // ...but no position hits its window any more, nor its backdrop.
     assert_eq!(under(&layout, 100., 100.), Some(1));
     let output = output(&layout, 1);
-    assert!(!layout.nuri_scratch_hide_on_backdrop_click(&output, Point::from((1000., 300.))));
+    assert!(!layout.nuri_scratch_press_on_backdrop(&output, Point::from((1000., 300.))));
     let mon = layout.monitor_for_output(&output).unwrap();
     assert!(!mon.nuri_scratch_is_backdrop_under(Point::from((1000., 300.))));
 }
@@ -1608,7 +1618,7 @@ fn the_backdrop_blocks_the_workspace_below_everywhere() {
 #[test]
 fn the_backdrop_and_the_offscreen_crop_cover_the_monitor() {
     let mut layout = one_hidden();
-    apply_height(&mut layout, 1, 0.5, None);
+    reload_with(&mut layout, 1, band(1., 0.5, ScratchpadPosition::Top));
     check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1)]);
     layout.update_render_elements(None);
 
@@ -1636,9 +1646,9 @@ fn the_backdrop_and_the_offscreen_crop_cover_the_monitor() {
 #[test]
 fn the_backdrop_alpha_is_per_scratchpad() {
     let mut layout = one_hidden();
-    let mut config = ScratchpadConfig::with_defaults("sp1");
-    config.backdrop_color = Some(niri_config::Color::from_array_unpremul([0., 0., 0., 0.8]));
-    reload_scratchpads(&mut layout, vec![config]);
+    reload_with(&mut layout, 1, |config| {
+        config.backdrop_color = Some(niri_config::Color::from_array_unpremul([0., 0., 0., 0.8]));
+    });
     let output = output(&layout, 1);
     let alpha = |layout: &Layout<TestWindow>| {
         let mon = layout.monitor_for_output(&output).unwrap();
@@ -1675,8 +1685,7 @@ fn area(x: f64, y: f64, w: f64, h: f64) -> Rectangle<f64, Logical> {
 /// `one_hidden_full_width()` with sp1 a console over the top half of the output.
 fn console() -> Layout<TestWindow> {
     let mut layout = one_hidden_full_width();
-    apply_height(&mut layout, 1, 0.5, None);
-    layout.verify_invariants();
+    reload_with(&mut layout, 1, band(1., 0.5, ScratchpadPosition::Top));
     layout
 }
 
@@ -1688,7 +1697,7 @@ fn a_reduced_height_shrinks_only_the_working_area() {
     assert_eq!(ws.working_area(), area(0., 0., 1280., 720.));
     assert_eq!(window(&layout, 2).requested_size().unwrap().h, 688);
 
-    apply_height(&mut layout, 1, 0.5, None);
+    reload_with(&mut layout, 1, band(1., 0.5, ScratchpadPosition::Top));
     check_ops_on_layout(&mut layout, [Op::Communicate(2)]);
     let ws = sp_ws(&layout, "sp1");
     // The view is still the output, drawn at its origin.
@@ -1719,7 +1728,7 @@ fn a_reduced_height_survives_an_output_resize() {
 
     // A scale where the share is not a whole number of logical pixels: the cut is rounded to
     // physical pixels (720 / 1.25 = 576 logical; 0.3 of it is 172.8 logical, 216 physical).
-    apply_height(&mut layout, 1, 0.3, None);
+    reload_with(&mut layout, 1, band(1., 0.3, ScratchpadPosition::Top));
     check_ops_on_layout(&mut layout, [Op::SetOutputScale { id: 1, scale: 1.25 }]);
     let ws = sp_ws(&layout, "sp1");
     assert_eq!(ws.working_area(), area(0., 0., 1024., 216. / 1.25));
@@ -1756,8 +1765,7 @@ fn a_reduced_height_follows_the_scratchpad_to_another_monitor() {
 #[test]
 fn a_config_reload_changes_the_height_live_and_a_removed_section_keeps_the_windows() {
     let mut layout = console();
-    apply_height(&mut layout, 1, 0.3, None);
-    layout.verify_invariants();
+    reload_with(&mut layout, 1, band(1., 0.3, ScratchpadPosition::Top));
     check_ops_on_layout(&mut layout, [Op::Communicate(2)]);
     assert_eq!(
         sp_ws(&layout, "sp1").working_area(),
@@ -1809,8 +1817,8 @@ fn a_click_below_the_band_of_a_console_dismisses_it() {
     // Window 2 is in the top band; under the band there is only backdrop, over window 1.
     assert_eq!(under(&layout, 100., 100.), Some(2));
     assert_eq!(under(&layout, 100., 500.), None);
-    assert!(!layout.nuri_scratch_hide_on_backdrop_click(&output, Point::from((100., 100.))));
-    assert!(layout.nuri_scratch_hide_on_backdrop_click(&output, Point::from((100., 500.))));
+    assert!(!layout.nuri_scratch_press_on_backdrop(&output, Point::from((100., 100.))));
+    assert!(layout.nuri_scratch_press_on_backdrop(&output, Point::from((100., 500.))));
     assert_eq!(shown(&layout), []);
     assert_eq!(under(&layout, 100., 500.), Some(1));
 }
@@ -2366,13 +2374,13 @@ fn auto_back_and_forth_to_the_current_workspace_only_hides() {
 #[test]
 fn a_drag_inside_a_scratchpad_keeps_its_layout_override() {
     let mut layout = one_hidden_full_width();
-    let mut section = ScratchpadConfig::with_defaults("sp1");
     let part = niri_config::LayoutPart {
         gaps: Some(niri_config::FloatOrInt(40.)),
         ..Default::default()
     };
-    section.layout = Some(niri_config::WorkspaceLayoutPart(part));
-    reload_scratchpads(&mut layout, vec![section]);
+    reload_with(&mut layout, 1, |section| {
+        section.layout = Some(niri_config::WorkspaceLayoutPart(part));
+    });
     show_sp1(&mut layout);
 
     let override_of_the_move = |layout: &Layout<TestWindow>| {
@@ -2508,7 +2516,6 @@ const IN_PLACE: ShowTransform = ShowTransform {
     offset_y: 0.,
     alpha: 1.,
     scale: 1.,
-    offscreen: false,
 };
 
 fn slid(offset_y: f64) -> ShowTransform {
@@ -2518,14 +2525,18 @@ fn slid(offset_y: f64) -> ShowTransform {
     }
 }
 
-/// A reload whose only section is sp1 with this height and `slide-from-top`.
-fn reload_sp1(layout: &mut Layout<TestWindow>, height: f64, slide: bool) {
-    let mut config = ScratchpadConfig::with_defaults("sp1");
-    config.height = Some(niri_config::scratchpad::ScratchpadHeight(height));
-    config.position = Some(ScratchpadPosition::Top);
-    config.slide_from_top = Some(niri_config::utils::Flag(slide));
-    reload_scratchpads(layout, vec![config]);
-    layout.verify_invariants();
+/// Whether the one scratchpad on screen on output 1 is drawn through its offscreen buffer (the
+/// fade); otherwise it is drawn directly (still, or sliding).
+fn fades(layout: &Layout<TestWindow>) -> bool {
+    use crate::layout::scratchpad::ShowStyle;
+
+    let output = output(layout, 1);
+    let mon = layout.monitor_for_output(&output).unwrap();
+    let styles: Vec<_> = mon.nuri_scratchpads.visible().map(|sp| sp.style).collect();
+    let [style] = styles[..] else {
+        panic!("{styles:?}");
+    };
+    matches!(style, ShowStyle::Fade(_))
 }
 
 #[test]
@@ -2590,7 +2601,7 @@ fn check_slide(layout: &mut Layout<TestWindow>, distance: f64) {
 #[test]
 fn a_console_slides_from_the_top_over_its_band() {
     let mut layout = one_hidden_full_width();
-    reload_sp1(&mut layout, 0.5, true);
+    reload_with(&mut layout, 1, sliding(0.5, true));
     // The band is the top 360 px: that hides it fully.
     check_slide(&mut layout, 360.);
 }
@@ -2598,14 +2609,14 @@ fn a_console_slides_from_the_top_over_its_band() {
 #[test]
 fn a_full_height_scratchpad_slides_over_the_whole_output() {
     let mut layout = one_hidden_full_width();
-    reload_sp1(&mut layout, 1., true);
+    reload_with(&mut layout, 1, sliding(1., true));
     check_slide(&mut layout, 720.);
 }
 
 #[test]
 fn the_slide_offset_is_rounded_to_physical_pixels() {
     let mut layout = one_hidden_full_width();
-    reload_sp1(&mut layout, 0.3, true);
+    reload_with(&mut layout, 1, sliding(0.3, true));
     check_ops_on_layout(
         &mut layout,
         [
@@ -2630,8 +2641,8 @@ fn without_the_flag_a_scratchpad_fades_and_does_not_move() {
         let mut layout = one_hidden_full_width();
         match setup {
             0 => (),
-            1 => apply_height(&mut layout, 1, 0.5, None),
-            _ => reload_sp1(&mut layout, 0.5, false),
+            1 => reload_with(&mut layout, 1, band(1., 0.5, ScratchpadPosition::Top)),
+            _ => reload_with(&mut layout, 1, sliding(0.5, false)),
         }
 
         check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1), Op::Communicate(2)]);
@@ -2639,9 +2650,9 @@ fn without_the_flag_a_scratchpad_fades_and_does_not_move() {
             offset_y: 0.,
             alpha,
             scale,
-            offscreen: true,
         };
         assert_eq!(transform(&layout), faded(0., 1.04), "{setup}");
+        assert!(fades(&layout), "{setup}");
 
         check_ops_on_layout(&mut layout, [advance(50)]);
         let (_, _, progress) = anim(&layout, 1);
@@ -2649,23 +2660,24 @@ fn without_the_flag_a_scratchpad_fades_and_does_not_move() {
         let expected = faded(progress as f32, 1. + 0.04 * (1. - progress));
         let actual = transform(&layout);
         assert_eq!(actual.offset_y, 0.);
-        assert!(actual.offscreen);
+        assert!(fades(&layout));
         assert_eq!(actual.alpha, expected.alpha);
         approx::assert_abs_diff_eq!(actual.scale, expected.scale, epsilon = 1e-9);
 
         check_ops_on_layout(&mut layout, [advance(10_000)]);
         assert_eq!(transform(&layout), IN_PLACE, "{setup}");
+        assert!(!fades(&layout), "{setup}");
 
         check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1), advance(50)]);
         let actual = transform(&layout);
-        assert!(actual.offscreen && actual.offset_y == 0. && actual.alpha < 1.);
+        assert!(fades(&layout) && actual.offset_y == 0. && actual.alpha < 1.);
     }
 }
 
 #[test]
 fn the_backdrop_fades_while_the_console_slides() {
     let mut layout = one_hidden_full_width();
-    reload_sp1(&mut layout, 0.5, true);
+    reload_with(&mut layout, 1, sliding(0.5, true));
     let output = output(&layout, 1);
     let alpha = |layout: &Layout<TestWindow>| {
         let mon = layout.monitor_for_output(&output).unwrap();
@@ -2684,37 +2696,37 @@ fn the_backdrop_fades_while_the_console_slides() {
 #[test]
 fn a_reload_turns_the_slide_on_and_off_and_a_removed_section_turns_it_off() {
     let mut layout = one_hidden_full_width();
-    reload_sp1(&mut layout, 0.5, true);
+    reload_with(&mut layout, 1, sliding(0.5, true));
 
     // Off in the middle of the show animation: it goes on as a fade from the same progress.
     check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1), advance(50)]);
     let state = anim(&layout, 1);
     assert!(transform(&layout).offset_y < 0.);
-    reload_sp1(&mut layout, 0.5, false);
+    reload_with(&mut layout, 1, sliding(0.5, false));
     assert_eq!(anim(&layout, 1), state);
     let actual = transform(&layout);
-    assert!(actual.offscreen && actual.offset_y == 0. && actual.alpha == state.2 as f32);
+    assert!(fades(&layout) && actual.offset_y == 0. && actual.alpha == state.2 as f32);
 
     // And on again.
-    reload_sp1(&mut layout, 0.5, true);
+    reload_with(&mut layout, 1, sliding(0.5, true));
     assert_eq!(anim(&layout, 1), state);
     let actual = transform(&layout);
-    assert!(!actual.offscreen && actual.offset_y < 0. && actual.alpha == 1.);
+    assert!(!fades(&layout) && actual.offset_y < 0. && actual.alpha == 1.);
     assert_eq!(actual.scale, 1.);
 
     // Shown and still, the flag changes nothing.
     check_ops_on_layout(&mut layout, [advance(10_000)]);
     assert_eq!(transform(&layout), IN_PLACE);
-    reload_sp1(&mut layout, 0.5, false);
+    reload_with(&mut layout, 1, sliding(0.5, false));
     assert_eq!(transform(&layout), IN_PLACE);
-    reload_sp1(&mut layout, 0.5, true);
+    reload_with(&mut layout, 1, sliding(0.5, true));
 
     // The section is removed: back to the fade, at full height.
     reload_scratchpads(&mut layout, Vec::new());
     layout.verify_invariants();
     check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1)]);
     let actual = transform(&layout);
-    assert!(actual.offscreen && actual.offset_y == 0.);
+    assert!(fades(&layout) && actual.offset_y == 0.);
     assert_eq!(anim(&layout, 1).0, false);
 }
 
@@ -2730,7 +2742,7 @@ fn the_flag_comes_from_the_config_text_at_startup_and_on_reload() {
 
     // Reloaded without the flag, in the middle of the slide.
     layout.update_config(&parse(r#"scratchpad "sp1" { height 0.5; position "top"; }"#));
-    assert!(transform(&layout).offscreen);
+    assert!(fades(&layout));
     layout.update_config(&parse(text));
     assert_eq!(transform(&layout), slid(-360.));
 }
@@ -2738,7 +2750,7 @@ fn the_flag_comes_from_the_config_text_at_startup_and_on_reload() {
 #[test]
 fn hit_testing_follows_the_console_while_it_slides_in() {
     let mut layout = one_hidden_full_width();
-    reload_sp1(&mut layout, 0.5, true);
+    reload_with(&mut layout, 1, sliding(0.5, true));
     let output = output(&layout, 1);
     let geo = |layout: &Layout<TestWindow>| {
         let mon = layout.monitor_for_output(&output).unwrap();
@@ -2787,7 +2799,7 @@ fn hit_testing_follows_the_console_while_it_slides_in() {
 #[test]
 fn a_click_while_the_console_slides_out_goes_to_the_workspace_below() {
     let mut layout = one_hidden_full_width();
-    reload_sp1(&mut layout, 0.5, true);
+    reload_with(&mut layout, 1, sliding(0.5, true));
     show_sp1(&mut layout);
     assert_eq!(under(&layout, 100., 100.), Some(2));
 
@@ -2810,7 +2822,7 @@ fn a_click_while_the_console_slides_out_goes_to_the_workspace_below() {
 fn the_slide_covers_a_window_that_reaches_below_the_band() {
     // An ordinary console travels its band.
     let mut layout = one_hidden_full_width();
-    reload_sp1(&mut layout, 0.5, true);
+    reload_with(&mut layout, 1, sliding(0.5, true));
     check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1)]);
     assert_eq!(transform(&layout), slid(-360.));
 
@@ -2887,7 +2899,7 @@ fn the_slide_covers_a_window_that_reaches_below_the_band() {
 #[test]
 fn the_slide_distance_is_fixed_for_the_animation_and_a_reversal_keeps_it() {
     let mut layout = one_hidden_full_width();
-    reload_sp1(&mut layout, 0.5, true);
+    reload_with(&mut layout, 1, sliding(0.5, true));
     check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1), advance(30)]);
     let (_, _, progress) = anim(&layout, 1);
     let at = transform(&layout).offset_y;
@@ -2924,7 +2936,7 @@ fn a_bouncy_spring_does_not_bring_the_console_back() {
             Op::CompleteAnimations,
         ],
     );
-    reload_sp1(&mut layout, 0.5, true);
+    reload_with(&mut layout, 1, sliding(0.5, true));
     let output = output(&layout, 1);
     let alpha = |layout: &Layout<TestWindow>| {
         let mon = layout.monitor_for_output(&output).unwrap();
@@ -2975,13 +2987,55 @@ fn a_bouncy_spring_does_not_bring_the_console_back() {
     assert!(!layout.are_animations_ongoing(None));
 }
 
+#[test]
+fn a_bouncy_spring_does_not_bring_a_faded_scratchpad_back_either() {
+    let mut options = Options::default();
+    options.animations.scratchpad_open_close.0.kind =
+        niri_config::animations::Kind::Spring(niri_config::animations::SpringParams {
+            damping_ratio: 0.2,
+            stiffness: 400,
+            epsilon: 0.0001,
+        });
+    let mut layout = check_ops_with_options(
+        options,
+        [
+            Op::AddOutput(1),
+            add(1),
+            add(2),
+            to_scratch(Some(2), 1, false),
+            Op::CompleteAnimations,
+        ],
+    );
+
+    // The fade ends when it first arrives too, in both directions: the progress never passes
+    // its target and never turns back.
+    for (shown, target) in [(true, 1.), (false, 0.)] {
+        check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1)]);
+        let mut last = 1. - target;
+        let mut frames = 0;
+        while anim(&layout, 1).1 {
+            let (_, _, progress) = anim(&layout, 1);
+            let (low, high) = if shown { (last, target) } else { (target, last) };
+            assert!(low <= progress && progress <= high, "{low} <= {progress} <= {high}");
+            assert!(fades(&layout));
+            last = progress;
+            check_ops_on_layout(&mut layout, [advance(4)]);
+            frames += 1;
+            assert!(frames < 100, "the fade must end when it first arrives");
+        }
+        assert!(frames > 5, "{frames}");
+        assert_eq!(anim(&layout, 1), (shown, false, target));
+    }
+    assert_eq!(transforms(&layout), []);
+    assert!(!layout.are_animations_ongoing(None));
+}
+
 // The reduced width: the band is narrowed and centred, like the height cuts it at the bottom.
 
 /// `one_hidden_full_width()` with sp1 over the middle half of the output's width.
 fn narrow() -> Layout<TestWindow> {
     let mut layout = one_hidden_full_width();
-    apply_shares(&mut layout, 1, 0.5, 1., None);
-    layout.verify_invariants();
+    reload_with(&mut layout, 1, band(0.5, 1., ScratchpadPosition::Top));
     layout
 }
 
@@ -3000,8 +3054,7 @@ fn a_reduced_width_narrows_and_centres_only_the_working_area() {
     assert_eq!(sp_ws(&layout, "sp1").working_area(), area(0., 0., 1280., 720.));
     let full = window(&layout, 2).requested_size().unwrap();
 
-    apply_shares(&mut layout, 1, 0.5, 1., None);
-    layout.verify_invariants();
+    reload_with(&mut layout, 1, band(0.5, 1., ScratchpadPosition::Top));
     check_ops_on_layout(&mut layout, [Op::Communicate(2), Op::CompleteAnimations]);
     let ws = sp_ws(&layout, "sp1");
     // The view is still the output, drawn at its origin.
@@ -3025,8 +3078,7 @@ fn a_reduced_width_narrows_and_centres_only_the_working_area() {
     assert_eq!(geo, area(0., 0., 1280., 720.));
 
     // With a height as well: the band is the top middle.
-    apply_shares(&mut layout, 1, 0.5, 0.5, None);
-    layout.verify_invariants();
+    reload_with(&mut layout, 1, band(0.5, 0.5, ScratchpadPosition::Top));
     assert_eq!(sp_ws(&layout, "sp1").working_area(), area(320., 0., 640., 360.));
 }
 
@@ -3040,22 +3092,22 @@ fn a_reduced_width_is_rounded_to_physical_pixels_and_survives_an_output_resize()
 
     // 1280 / 1.25 = 1024 logical; 0.33 of it is 337.92 logical, 422.4 physical: 422 pixels,
     // which leaves 858 pixels, 429 on each side.
-    apply_shares(&mut layout, 1, 0.33, 1., None);
+    reload_with(&mut layout, 1, band(0.33, 1., ScratchpadPosition::Top));
     check_ops_on_layout(&mut layout, [Op::SetOutputScale { id: 1, scale: 1.25 }]);
     let ws = sp_ws(&layout, "sp1");
     assert_eq!(ws.working_area(), area(429. / 1.25, 0., 422. / 1.25, 576.));
 
     // An odd number of pixels left over: the left edge is still on a pixel.
-    apply_shares(&mut layout, 1, 0.33, 1., None);
+    reload_with(&mut layout, 1, band(0.33, 1., ScratchpadPosition::Top));
     check_ops_on_layout(&mut layout, [Op::SetOutputScale { id: 1, scale: 1. }]);
     let ws = sp_ws(&layout, "sp1");
     // 0.33 of 1280 is 422.4: 422 pixels, 858 left over.
     assert_eq!(ws.working_area(), area(429., 0., 422., 720.));
-    apply_shares(&mut layout, 1, 0.333, 1., None);
+    reload_with(&mut layout, 1, band(0.333, 1., ScratchpadPosition::Top));
     let ws = sp_ws(&layout, "sp1");
     // 426.24: 426 pixels, 854 left over.
     assert_eq!(ws.working_area(), area(427., 0., 426., 720.));
-    apply_shares(&mut layout, 1, 0.3336, 1., None);
+    reload_with(&mut layout, 1, band(0.3336, 1., ScratchpadPosition::Top));
     let ws = sp_ws(&layout, "sp1");
     // 427.008: 427 pixels, 853 left over, 426.5 on the left: rounded to a pixel.
     let area = ws.working_area();
@@ -3152,14 +3204,14 @@ fn a_click_beside_the_band_of_a_narrow_scratchpad_dismisses_it() {
     assert_eq!(under(&layout, 1200., 300.), None);
 
     let output = output(&layout, 1);
-    assert!(!layout.nuri_scratch_hide_on_backdrop_click(&output, Point::from((640., 300.))));
+    assert!(!layout.nuri_scratch_press_on_backdrop(&output, Point::from((640., 300.))));
     assert_eq!(shown(&layout), shown_on(1, 1));
-    assert!(layout.nuri_scratch_hide_on_backdrop_click(&output, Point::from((1200., 300.))));
+    assert!(layout.nuri_scratch_press_on_backdrop(&output, Point::from((1200., 300.))));
     assert_eq!(shown(&layout), []);
     assert_eq!(under(&layout, 1200., 300.), Some(1));
 
     check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1), Op::CompleteAnimations]);
-    assert!(layout.nuri_scratch_hide_on_backdrop_click(&output, Point::from((100., 300.))));
+    assert!(layout.nuri_scratch_press_on_backdrop(&output, Point::from((100., 300.))));
     assert_eq!(shown(&layout), []);
 }
 
@@ -3196,7 +3248,7 @@ fn the_band_is_not_a_paint_boundary_for_more_columns() {
 #[test]
 fn fullscreen_in_a_narrow_scratchpad_fills_the_screen_and_maximize_the_band() {
     let mut layout = narrow();
-    apply_shares(&mut layout, 1, 0.5, 0.5, None);
+    reload_with(&mut layout, 1, band(0.5, 0.5, ScratchpadPosition::Top));
     check_ops_on_layout(
         &mut layout,
         [
@@ -3280,9 +3332,9 @@ fn a_backdrop_click_with_the_flag_off_is_consumed_and_hides_nothing() {
     let backdrop = Point::from((1000., 300.));
 
     // On a window: not a backdrop click, as before.
-    assert!(!layout.nuri_scratch_hide_on_backdrop_click(&output, Point::from((100., 100.))));
+    assert!(!layout.nuri_scratch_press_on_backdrop(&output, Point::from((100., 100.))));
     // On the backdrop: the click is taken (the caller consumes it) and the scratchpad stays.
-    assert!(layout.nuri_scratch_hide_on_backdrop_click(&output, backdrop));
+    assert!(layout.nuri_scratch_press_on_backdrop(&output, backdrop));
     layout.verify_invariants();
     assert_eq!(shown(&layout), shown_on(1, 1));
     assert_eq!(anim(&layout, 1), (true, false, 1.));
@@ -3300,12 +3352,12 @@ fn a_backdrop_click_with_the_flag_off_is_consumed_and_hides_nothing() {
             r#"scratchpad "sp1" { hide-on-backdrop-click false; }"#,
         ));
         check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1), Op::CompleteAnimations]);
-        assert!(layout.nuri_scratch_hide_on_backdrop_click(&output, backdrop));
+        assert!(layout.nuri_scratch_press_on_backdrop(&output, backdrop));
         assert_eq!(shown(&layout), shown_on(1, 1));
 
         layout.update_config(&parse(text));
         layout.verify_invariants();
-        assert!(layout.nuri_scratch_hide_on_backdrop_click(&output, backdrop));
+        assert!(layout.nuri_scratch_press_on_backdrop(&output, backdrop));
         assert_eq!(shown(&layout), [], "{text}");
         check_ops_on_layout(&mut layout, [Op::CompleteAnimations]);
     }
@@ -3324,12 +3376,12 @@ fn the_flag_of_the_shown_scratchpad_decides() {
 
     check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(2), Op::CompleteAnimations]);
     assert_eq!(shown(&layout), shown_on(1, 2));
-    assert!(layout.nuri_scratch_hide_on_backdrop_click(&output, backdrop));
+    assert!(layout.nuri_scratch_press_on_backdrop(&output, backdrop));
     assert_eq!(shown(&layout), []);
 
     // sp2 is still fading out when sp1 is shown: sp1's flag counts.
     check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1)]);
-    assert!(layout.nuri_scratch_hide_on_backdrop_click(&output, backdrop));
+    assert!(layout.nuri_scratch_press_on_backdrop(&output, backdrop));
     assert_eq!(shown(&layout), shown_on(1, 1));
 }
 
@@ -3348,7 +3400,7 @@ fn above_top_layer(layout: &Layout<TestWindow>) -> Vec<bool> {
 #[test]
 fn a_sliding_console_is_drawn_above_the_top_layer_while_it_slides() {
     let mut layout = one_hidden_full_width();
-    reload_sp1(&mut layout, 0.5, true);
+    reload_with(&mut layout, 1, sliding(0.5, true));
     assert!(above_top_layer(&layout).is_empty());
 
     // Sliding in: from the first frame, with the console still fully above the screen.
@@ -3374,7 +3426,7 @@ fn a_sliding_console_is_drawn_above_the_top_layer_while_it_slides() {
 #[test]
 fn a_fading_scratchpad_stays_under_the_top_layer() {
     let mut layout = one_hidden_full_width();
-    reload_sp1(&mut layout, 0.5, false);
+    reload_with(&mut layout, 1, sliding(0.5, false));
     check_ops_on_layout(&mut layout, [Op::ToggleScratchpad(1), Op::Communicate(2)]);
     assert_eq!(above_top_layer(&layout), [false]);
     check_ops_on_layout(&mut layout, [advance(50)]);
@@ -3409,7 +3461,7 @@ fn only_the_sliding_one_of_two_scratchpads_is_above_the_top_layer() {
 #[test]
 fn a_fullscreen_window_in_a_console_goes_above_the_top_layer_the_upstream_way() {
     let mut layout = one_hidden_full_width();
-    reload_sp1(&mut layout, 0.5, true);
+    reload_with(&mut layout, 1, sliding(0.5, true));
     check_ops_on_layout(
         &mut layout,
         [
@@ -3433,7 +3485,7 @@ fn a_fullscreen_window_in_a_console_goes_above_the_top_layer_the_upstream_way() 
 #[test]
 fn hit_testing_of_a_console_at_rest_is_as_before() {
     let mut layout = one_hidden_full_width();
-    reload_sp1(&mut layout, 0.5, true);
+    reload_with(&mut layout, 1, sliding(0.5, true));
     show_sp1(&mut layout);
     assert_eq!(above_top_layer(&layout), [false]);
     assert_eq!(under(&layout, 100., 100.), Some(2));
@@ -3450,8 +3502,7 @@ fn the_position_places_the_band_vertically() {
     let mut layout = one_hidden();
     for (width, x, w) in [(1., 0., 1280.), (0.5, 320., 640.)] {
         for (position, y) in [(Center, 180.), (Top, 0.), (Bottom, 360.)] {
-            apply_band(&mut layout, 1, width, 0.5, position, None);
-            layout.verify_invariants();
+            reload_with(&mut layout, 1, band(width, 0.5, position));
             let ws = sp_ws(&layout, "sp1");
             assert_eq!(ws.working_area(), area(x, y, w, 360.), "{position:?}");
             // The view never moves.
@@ -3459,14 +3510,13 @@ fn the_position_places_the_band_vertically() {
         }
         // At full height the three are the same.
         for position in [Center, Top, Bottom] {
-            apply_band(&mut layout, 1, width, 1., position, None);
-            layout.verify_invariants();
+            reload_with(&mut layout, 1, band(width, 1., position));
             assert_eq!(sp_ws(&layout, "sp1").working_area(), area(x, 0., w, 720.));
         }
     }
 
     // The window follows the band (16 px gaps).
-    apply_band(&mut layout, 1, 0.5, 0.5, Bottom, None);
+    reload_with(&mut layout, 1, band(0.5, 0.5, Bottom));
     check_ops_on_layout(&mut layout, [Op::Communicate(2), Op::CompleteAnimations]);
     assert_eq!(sp1_tiles(&layout), [(2, area(336., 376., 296., 328.))]);
 }
@@ -3497,13 +3547,13 @@ fn the_position_offset_is_rounded_to_physical_pixels() {
     let mut layout = one_hidden();
     // 720 / 1.25 = 576 logical; 0.33 of it is 190.08 logical, 237.6 physical: 238 pixels,
     // which leaves 482, 241 above a centred band.
-    apply_band(&mut layout, 1, 1., 0.33, ScratchpadPosition::Center, None);
+    reload_with(&mut layout, 1, band(1., 0.33, ScratchpadPosition::Center));
     check_ops_on_layout(&mut layout, [Op::SetOutputScale { id: 1, scale: 1.25 }]);
     assert_eq!(
         sp_ws(&layout, "sp1").working_area(),
         area(0., 241. / 1.25, 1024., 238. / 1.25)
     );
-    apply_band(&mut layout, 1, 1., 0.33, ScratchpadPosition::Bottom, None);
+    reload_with(&mut layout, 1, band(1., 0.33, ScratchpadPosition::Bottom));
     assert_eq!(
         sp_ws(&layout, "sp1").working_area(),
         area(0., 482. / 1.25, 1024., 238. / 1.25)
@@ -3513,14 +3563,14 @@ fn the_position_offset_is_rounded_to_physical_pixels() {
 #[test]
 fn a_click_above_and_below_a_centred_band_dismisses_it() {
     let mut layout = one_hidden_full_width();
-    apply_band(&mut layout, 1, 1., 0.5, ScratchpadPosition::Center, None);
+    reload_with(&mut layout, 1, band(1., 0.5, ScratchpadPosition::Center));
     show_sp1(&mut layout);
     // The band is 180 to 540.
     assert_eq!(under(&layout, 100., 300.), Some(2));
     assert_eq!(under(&layout, 100., 100.), None);
     assert_eq!(under(&layout, 100., 650.), None);
     let output = output(&layout, 1);
-    assert!(layout.nuri_scratch_hide_on_backdrop_click(&output, Point::from((100., 100.))));
+    assert!(layout.nuri_scratch_press_on_backdrop(&output, Point::from((100., 100.))));
     assert_eq!(shown(&layout), []);
 }
 
@@ -3613,7 +3663,7 @@ fn a_transparent_backdrop_color_still_takes_the_clicks() {
     let mon = layout.monitor_for_output(&output).unwrap();
     assert_eq!(mon.nuri_scratchpads.backdrop_alpha(), 0.);
     assert_eq!(under(&layout, 1000., 300.), None);
-    assert!(layout.nuri_scratch_hide_on_backdrop_click(&output, Point::from((1000., 300.))));
+    assert!(layout.nuri_scratch_press_on_backdrop(&output, Point::from((1000., 300.))));
 }
 
 // `animations { scratchpad-open-close }`.
@@ -3671,30 +3721,40 @@ fn the_show_animation_uses_scratchpad_open_close_not_workspace_switch() {
 // `spawn-when-empty`.
 
 #[test]
-fn should_spawn_when_empty_decision() {
-    use crate::layout::scratchpad::{should_spawn_when_empty, SPAWN_PENDING};
+fn a_spawn_is_pending_for_two_seconds() {
+    use crate::layout::scratchpad::{spawn_is_pending, SPAWN_PENDING};
 
     let ms = Duration::from_millis;
     let now = ms(10_000);
-    // Hidden to shown, empty, with a command, nothing pending.
-    assert!(should_spawn_when_empty(false, true, false, true, None, now));
-    // It was shown already (a toggle that hid it, or moved it to another monitor).
-    assert!(!should_spawn_when_empty(true, false, false, true, None, now));
-    assert!(!should_spawn_when_empty(true, true, false, true, None, now));
-    // It did not end up shown (no outputs).
-    assert!(!should_spawn_when_empty(false, false, false, true, None, now));
-    // It has windows.
-    assert!(!should_spawn_when_empty(false, true, true, true, None, now));
-    // No command.
-    assert!(!should_spawn_when_empty(false, true, false, false, None, now));
-    // A spawn is on its way: not again for two seconds.
     assert_eq!(SPAWN_PENDING, ms(2000));
-    assert!(!should_spawn_when_empty(false, true, false, true, Some(now), now));
-    assert!(!should_spawn_when_empty(false, true, false, true, Some(ms(8_001)), now));
-    assert!(should_spawn_when_empty(false, true, false, true, Some(ms(8_000)), now));
-    assert!(should_spawn_when_empty(false, true, false, true, Some(ms(1)), now));
+    // Never run, or its window arrived.
+    assert!(!spawn_is_pending(None, now));
+    // On its way: not again for two seconds.
+    assert!(spawn_is_pending(Some(now), now));
+    assert!(spawn_is_pending(Some(ms(8_001)), now));
+    assert!(!spawn_is_pending(Some(ms(8_000)), now));
+    assert!(!spawn_is_pending(Some(ms(1)), now));
     // A clock that went backwards does not spawn early.
-    assert!(!should_spawn_when_empty(false, true, false, true, Some(ms(11_000)), now));
+    assert!(spawn_is_pending(Some(ms(11_000)), now));
+}
+
+#[test]
+fn a_toggle_says_what_it_did() {
+    use crate::layout::scratchpad::Toggled;
+
+    let mut layout = Layout::<TestWindow>::default();
+    assert_eq!(layout.toggle_scratchpad("sp1"), Toggled::Nothing);
+    check_ops_on_layout(&mut layout, [Op::AddOutput(1), Op::AddOutput(2), Op::FocusOutput(1)]);
+    assert_eq!(layout.toggle_scratchpad("sp1"), Toggled::Shown);
+    assert_eq!(layout.toggle_scratchpad("sp1"), Toggled::Hidden);
+    // From hidden on another monitor: shown, not moved.
+    check_ops_on_layout(&mut layout, [Op::FocusOutput(2)]);
+    assert_eq!(layout.toggle_scratchpad("sp1"), Toggled::Shown);
+    assert_eq!(shown(&layout), shown_on(2, 1));
+    check_ops_on_layout(&mut layout, [Op::FocusOutput(1)]);
+    assert_eq!(layout.toggle_scratchpad("sp1"), Toggled::MovedHere);
+    assert_eq!(shown(&layout), shown_on(1, 1));
+    layout.verify_invariants();
 }
 
 #[test]

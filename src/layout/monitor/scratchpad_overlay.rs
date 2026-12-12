@@ -6,8 +6,9 @@
 //! in `monitor.rs` that call this module are listed in NIRI_NOTES.md § Scratchpad hook map.
 //!
 //! The overlay is drawn at zoom 1 over the whole output, above the monitor's workspaces and below
-//! the top layer-shell layer (the bar; but see the slide below), like the workspaces themselves: `render_workspaces()`
-//! pushes it first, and the first element pushed is the topmost. Its geometry never moves: while
+//! the top layer-shell layer (the bar; but see the slide below), like the workspaces themselves:
+//! `render_workspaces()` pushes it first, and the first element pushed is the topmost. Its
+//! geometry never moves: while
 //! it fades in or out it is drawn through an offscreen buffer with the show alpha and a slight
 //! zoom about the centre of its working area; shown and still, directly, with no offscreen pass.
 //! The offscreen pass is cropped to the output: `ScrollingSpace::render()` does not cull columns
@@ -34,7 +35,7 @@ use smithay::backend::renderer::element::{Kind, RenderElementStates};
 use smithay::utils::{Logical, Physical, Point, Rectangle, Scale, Size};
 
 use super::super::scratchpad::{
-    show_alpha, show_scale, show_slide_offset, ShowTransform, VisibleScratchpad,
+    show_alpha, show_scale, show_slide_offset, ShowStyle, ShowTransform, VisibleScratchpad,
 };
 use super::super::{InteractiveMoveData, LayoutElement};
 use super::{
@@ -73,16 +74,18 @@ impl<W: LayoutElement> Monitor<W> {
             offset_y: 0.,
             alpha: 1.,
             scale: 1.,
-            offscreen: false,
         };
-        if let Some(distance) = sp.slide_distance {
-            let scale = self.scale.fractional_scale();
-            let offset = show_slide_offset(sp.progress, distance);
-            rv.offset_y = (offset * scale).round() / scale;
-        } else if sp.offscreen.is_some() {
-            rv.alpha = show_alpha(sp.progress);
-            rv.scale = show_scale(sp.progress);
-            rv.offscreen = true;
+        match sp.style {
+            ShowStyle::Still => (),
+            ShowStyle::Fade(_) => {
+                rv.alpha = show_alpha(sp.progress);
+                rv.scale = show_scale(sp.progress);
+            }
+            ShowStyle::Slide(distance) => {
+                let scale = self.scale.fractional_scale();
+                let offset = show_slide_offset(sp.progress, distance);
+                rv.offset_y = (offset * scale).round() / scale;
+            }
         }
         rv
     }
@@ -104,20 +107,18 @@ impl<W: LayoutElement> Monitor<W> {
 
     /// The shown scratchpad and where it is.
     fn nuri_scratch_shown_geo(&self) -> Option<(&Workspace<W>, Rectangle<f64, Logical>)> {
-        let ws = self.nuri_scratchpads.shown()?;
-        Some((ws, self.nuri_scratch_geo()))
+        let sp = self.nuri_scratchpads.shown_visible()?;
+        Some((sp.ws, self.nuri_scratch_geo()))
     }
 
     /// The shown scratchpad and where it is drawn at this moment, for hit-testing: its place,
     /// moved up by the slide's offset while one with `slide-from-top` slides in, so that a click
     /// lands on what is under the pointer. The same rounded offset as the render.
     fn nuri_scratch_hit_geo(&self) -> Option<(&Workspace<W>, Rectangle<f64, Logical>)> {
-        let (ws, mut geo) = self.nuri_scratch_shown_geo()?;
-        // The shown scratchpad is the first of those on screen.
-        if let Some(sp) = self.nuri_scratchpads.visible().next() {
-            geo.loc.y += self.nuri_scratch_show_transform(&sp).offset_y;
-        }
-        Some((ws, geo))
+        let sp = self.nuri_scratchpads.shown_visible()?;
+        let mut geo = self.nuri_scratch_geo();
+        geo.loc.y += self.nuri_scratch_show_transform(&sp).offset_y;
+        Some((sp.ws, geo))
     }
 
     /// Whether a scratchpad on screen is drawn in front of the top layer-shell layer (the bar)
@@ -128,7 +129,7 @@ impl<W: LayoutElement> Monitor<W> {
         &self,
         sp: &VisibleScratchpad<W>,
     ) -> bool {
-        sp.slide_distance.is_some() && !self.render_above_top_layer()
+        matches!(sp.style, ShowStyle::Slide(_)) && !self.render_above_top_layer()
     }
 
     /// Hook of `Monitor::render_workspaces()`: the scratchpads on screen, topmost first, then the
@@ -202,7 +203,7 @@ impl<W: LayoutElement> Monitor<W> {
 
             // Fading in or out: through an offscreen buffer, so that it fades as one image. Shown
             // and still, or sliding from the top: drawn directly, as the workspaces are.
-            if let Some(offscreen) = sp.offscreen.filter(|_| transform.offscreen) {
+            if let ShowStyle::Fade(offscreen) = sp.style {
                 let res = self.nuri_render_scratchpad_faded(
                     ctx.r(),
                     &sp,
@@ -230,7 +231,7 @@ impl<W: LayoutElement> Monitor<W> {
             // not drawn (the bounds are relative to the scratchpad, hence moved back down).
             // Infinite horizontally, like the workspaces during a switch (see the HACK comment in
             // `render_workspaces()`).
-            let crop = if sp.slide_distance.is_some() {
+            let crop = if matches!(sp.style, ShowStyle::Slide(_)) {
                 let size: Size<i32, Physical> = geo.size.to_physical_precise_ceil(scale);
                 Rectangle::new(
                     Point::from((-i32::MAX / 2, -loc_px.y)),
@@ -413,7 +414,8 @@ impl<W: LayoutElement> Monitor<W> {
 
     /// Hook of `Monitor::fullscreen_window_above_top_layer()`, past its stationary check: with a
     /// scratchpad on screen, only a fullscreen window of the shown scratchpad goes above the top
-    /// layer, and only once its animation has finished. The workspace underneath stays below the bar.
+    /// layer, and only once its animation has finished. The workspace underneath stays below the
+    /// bar.
     pub(super) fn nuri_scratch_fullscreen_window_above_top_layer(&self) -> Option<Option<&W>> {
         if !self.nuri_scratchpads.is_visible() {
             return None;

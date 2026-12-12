@@ -149,7 +149,7 @@ impl Niri {
 
         let output = output.clone();
         let layout = &mut self.layout;
-        let on_backdrop = layout.nuri_scratch_hide_on_backdrop_click(&output, pos_within_output);
+        let on_backdrop = layout.nuri_scratch_press_on_backdrop(&output, pos_within_output);
         on_backdrop.then_some(output)
     }
 }

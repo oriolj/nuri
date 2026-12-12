@@ -1612,7 +1612,7 @@ impl Op {
                 layout.refresh(is_active);
             }
             // nuri(scratchpad)
-            Op::ToggleScratchpad(name) => layout.toggle_scratchpad(&format!("sp{name}")),
+            Op::ToggleScratchpad(name) => nuri_scratchpad::toggle(layout, name),
             Op::MoveWindowToScratchpad {
                 window_id,
                 name,

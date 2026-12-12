@@ -76,8 +76,8 @@ pub type ScratchpadConfig = niri_config::scratchpad::Scratchpad;
 const SHOW_ZOOM_FROM: f64 = 1.04;
 
 /// The scale a scratchpad is drawn at, about the centre of its working area, at show progress
-/// `progress`. Never below 1, whatever a spring's overshoot: the faded image is cropped to the
-/// output, so a smaller one would show its cut edges inside the screen.
+/// `progress`. Never below 1: the faded image is cropped to the output, so a smaller one would
+/// show its cut edges inside the screen.
 pub(super) fn show_scale(progress: f64) -> f64 {
     1. + (SHOW_ZOOM_FROM - 1.) * (1. - progress.min(1.))
 }
@@ -92,8 +92,8 @@ pub(super) fn show_alpha(progress: f64) -> f32 {
 /// `distance` is what hides it fully (`Scratchpad::slide_distance()`).
 ///
 /// Clamped at both ends: sliding past its place would open a gap between the top of the screen
-/// (or the bar) and the windows, with the backdrop showing in it. The progress of a slide
-/// already stops when it first arrives (`Scratchpad::progress()`); this is the hard limit.
+/// (or the bar) and the windows, with the backdrop showing in it. The show progress already
+/// stops when it first arrives (`Scratchpad::progress()`); this is the hard limit.
 pub(super) fn show_slide_offset(progress: f64, distance: f64) -> f64 {
     -distance * (1. - progress.clamp(0., 1.))
 }
@@ -108,36 +108,38 @@ pub(super) struct ShowTransform {
     pub alpha: f32,
     /// Zoom about the centre of its working area; above 1 only while it fades.
     pub scale: f64,
-    /// Whether it is drawn through its offscreen buffer (the fade) or directly.
-    pub offscreen: bool,
+}
+
+/// The way a scratchpad on screen is drawn: the one place that says whether it fades or slides.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ShowStyle<'a> {
+    /// Shown and not animating: drawn directly, in place.
+    Still,
+    /// Fading and zooming in or out, through this offscreen buffer (to fade it as one image).
+    Fade(&'a OffscreenBuffer),
+    /// Sliding in or out (`slide-from-top`), drawn directly: the distance that hides it fully
+    /// above the screen.
+    Slide(f64),
 }
 
 /// One named scratchpad.
 #[derive(Debug)]
 pub struct Scratchpad<W: LayoutElement> {
-    name: String,
+    /// Its name and settings: its `scratchpad "name" { … }` section, or the defaults without one
+    /// (`apply_config()`). Read through the section's accessors, which hold the defaults.
+    config: ScratchpadConfig,
     ws: Workspace<W>,
     /// Whether it is shown on its monitor. At most one per monitor. This is the logical state:
-    /// input and focus follow it at once, the fade animation catches up.
+    /// input and focus follow it at once, the show or hide animation catches up.
     shown: bool,
     /// The show (towards 1) or hide (towards 0) animation of the fade and zoom (or of the slide,
-    /// with `slide_from_top`) and of the backdrop.
+    /// with `slide-from-top`) and of the backdrop.
     anim: Option<ShowAnim>,
     /// Whether it had windows at the last refresh, to hide it once its last window leaves.
     had_windows: bool,
-    /// Color of the backdrop that dims the workspace under it while it is shown; its alpha is
-    /// how strong the dimming is (`backdrop-color`).
-    backdrop_color: Color,
-    /// Whether it is shown and hidden by sliding from the top of the screen, at full opacity and
-    /// zoom 1, instead of the fade and zoom (`slide-from-top`, for a drop-down console).
-    slide_from_top: bool,
-    /// Whether a click or tap on its backdrop hides it (`hide-on-backdrop-click`).
-    hide_on_backdrop_click: bool,
-    /// The command to run when it is shown while it has no windows (`spawn-when-empty`); empty
-    /// without one.
-    spawn_when_empty: Vec<String>,
-    /// When that command was last run (the unadjusted clock), until a window arrives: no second
-    /// run while the first one's window is still on its way (`should_spawn_when_empty()`).
+    /// When its `spawn-when-empty` command was last run (the unadjusted clock), until a window
+    /// arrives: no second run while the first one's window is still on its way
+    /// (`spawn_is_pending()`).
     spawn_pending: Option<Duration>,
 }
 
@@ -153,12 +155,24 @@ pub(super) struct Band {
     pub position: ScratchpadPosition,
 }
 
+impl Band {
+    /// The band a `scratchpad` section asks for.
+    fn of(config: &ScratchpadConfig) -> Self {
+        Self {
+            width: config.width(),
+            height: config.height(),
+            position: config.position(),
+        }
+    }
+}
+
 impl Default for Band {
+    /// The whole working area, which is also what a section's defaults give.
     fn default() -> Self {
         Self {
-            width: 1.,
-            height: 1.,
-            position: ScratchpadPosition::Center,
+            width: ScratchpadConfig::DEFAULT_WIDTH,
+            height: ScratchpadConfig::DEFAULT_HEIGHT,
+            position: ScratchpadPosition::default(),
         }
     }
 }
@@ -167,20 +181,23 @@ impl Default for Band {
 /// again, unless its window arrived in between.
 pub(super) const SPAWN_PENDING: Duration = Duration::from_secs(2);
 
-/// Whether a `toggle-scratchpad` runs the scratchpad's `spawn-when-empty` command: when it took
-/// the scratchpad from hidden to shown, it has no windows, and the command is not already on its
-/// way (run less than `SPAWN_PENDING` ago with no window added since, which clears
-/// `pending_since`).
-pub(super) fn should_spawn_when_empty(
-    was_shown: bool,
-    is_shown: bool,
-    has_windows: bool,
-    has_command: bool,
-    pending_since: Option<Duration>,
-    now: Duration,
-) -> bool {
-    let pending = pending_since.is_some_and(|since| now.saturating_sub(since) < SPAWN_PENDING);
-    !was_shown && is_shown && !has_windows && has_command && !pending
+/// Whether a scratchpad's `spawn-when-empty` command is still on its way: run less than
+/// `SPAWN_PENDING` ago (`pending_since`, which a window arriving clears).
+pub(super) fn spawn_is_pending(pending_since: Option<Duration>, now: Duration) -> bool {
+    pending_since.is_some_and(|since| now.saturating_sub(since) < SPAWN_PENDING)
+}
+
+/// What a `toggle-scratchpad` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Toggled {
+    /// Nothing: there is no output to show a scratchpad on.
+    Nothing,
+    /// It was shown on the focused monitor and is now hidden.
+    Hidden,
+    /// It was hidden and is now shown on the focused monitor.
+    Shown,
+    /// It was shown on another monitor and is now shown on the focused one.
+    MovedHere,
 }
 
 /// A running show or hide animation, with the buffer the scratchpad is rendered to while it lasts
@@ -212,12 +229,8 @@ pub(super) struct VisibleScratchpad<'a, W: LayoutElement> {
     pub ws: &'a Workspace<W>,
     /// Its show progress.
     pub progress: f64,
-    /// The buffer to draw it through while it is fading in or out; `None` shown and still, and
-    /// for one that slides instead of fading.
-    pub offscreen: Option<&'a OffscreenBuffer>,
-    /// For one that slides from the top, while it slides in or out: the distance that hides it
-    /// fully above the screen. `None` shown and still, and for one that fades.
-    pub slide_distance: Option<f64>,
+    /// How it is drawn at this moment.
+    pub style: ShowStyle<'a>,
 }
 
 /// Where a scratchpad is.
@@ -242,15 +255,11 @@ impl<W: LayoutElement> Default for Scratchpads<W> {
 impl<W: LayoutElement> Scratchpad<W> {
     fn new(name: &str, ws: Workspace<W>) -> Self {
         Self {
-            name: name.to_owned(),
+            config: ScratchpadConfig::with_defaults(name),
             ws,
             shown: false,
             anim: None,
             had_windows: false,
-            backdrop_color: ScratchpadConfig::DEFAULT_BACKDROP_COLOR,
-            slide_from_top: false,
-            hide_on_backdrop_click: true,
-            spawn_when_empty: Vec::new(),
             spawn_pending: None,
         }
     }
@@ -258,25 +267,13 @@ impl<W: LayoutElement> Scratchpad<W> {
     /// Applies its config section, or the defaults without one (a scratchpad used only by name,
     /// or whose section was removed from the config).
     fn apply_config(&mut self, config: Option<&ScratchpadConfig>) {
-        let defaults;
-        let config = match config {
-            Some(config) => config,
-            None => {
-                defaults = ScratchpadConfig::with_defaults(&self.name);
-                &defaults
-            }
+        self.config = match config {
+            Some(config) => config.clone(),
+            None => ScratchpadConfig::with_defaults(&self.config.name),
         };
-        self.backdrop_color = config.backdrop_color();
-        self.slide_from_top = config.slide_from_top();
-        self.hide_on_backdrop_click = config.hide_on_backdrop_click();
-        self.spawn_when_empty = config.spawn_when_empty().unwrap_or_default().to_vec();
-        let layout = config.layout.clone();
+        let layout = self.config.layout.clone();
         self.ws.update_layout_config(layout.map(|x| x.0));
-        self.ws.nuri_set_band(Band {
-            width: config.width(),
-            height: config.height(),
-            position: config.position(),
-        });
+        self.ws.nuri_set_band(Band::of(&self.config));
     }
 
     /// The progress it is at or animates towards: 1 shown, 0 hidden.
@@ -284,34 +281,43 @@ impl<W: LayoutElement> Scratchpad<W> {
         f64::from(u8::from(self.shown))
     }
 
-    /// How far it is shown: 1 in place, 0 invisible. A spring animation can overshoot a little
-    /// past 1 while it fades. A slide stops where it first arrives (the clamped value): an
-    /// underdamped spring would otherwise bring a hidden console back into view for a moment.
+    /// How far it is shown: 1 in place, 0 invisible. It stops where it first arrives (the
+    /// clamped value, as for a tile's alpha animation), and the animation is dropped then
+    /// (`Scratchpads::advance_animations()`): an underdamped spring would otherwise bring a
+    /// hidden console back into view for a moment, and keep input waiting while it settles.
     fn progress(&self) -> f64 {
         match &self.anim {
-            Some(show) if self.slide_from_top => show.anim.clamped_value(),
-            Some(show) => show.anim.value(),
+            Some(show) => show.anim.clamped_value(),
             None => self.target(),
         }
     }
 
-    /// Whether its show or hide animation is over: for a slide, when it first arrives.
-    fn is_anim_done(&self) -> bool {
-        self.anim.as_ref().is_some_and(|show| {
-            if self.slide_from_top {
-                show.anim.is_clamped_done()
-            } else {
-                show.anim.is_done()
-            }
-        })
+    /// How it is drawn at this moment. The style is read from the config here at every frame,
+    /// so a reload in the middle of the animation switches it at the same progress (with a jump
+    /// on screen).
+    fn style(&self) -> ShowStyle<'_> {
+        match &self.anim {
+            None => ShowStyle::Still,
+            Some(show) if self.config.slide_from_top() => ShowStyle::Slide(show.slide_distance),
+            Some(show) => ShowStyle::Fade(&show.offscreen),
+        }
+    }
+
+    /// As one of the scratchpads on screen, for rendering and hit-testing.
+    fn as_visible(&self) -> VisibleScratchpad<'_, W> {
+        VisibleScratchpad {
+            ws: &self.ws,
+            progress: self.progress(),
+            style: self.style(),
+        }
     }
 
     /// How far up a scratchpad that slides from the top has to go to be off the screen: to the
     /// bottom edge of its band (the working area, of one with a reduced `height`, wherever its
-    /// `position` puts it), or the whole output at full height. The band is where windows are laid out, not where they are drawn:
-    /// when a window reaches below it (fullscreen, a tall floating window or dialog), the
-    /// distance is the lowest window bottom instead, at most the output's height (the rest is
-    /// off the screen anyway).
+    /// `position` puts it), or the whole output at full height. The band is where windows are
+    /// laid out, not where they are drawn: when a window reaches below it (fullscreen, a tall
+    /// floating window or dialog), the distance is the lowest window bottom instead, at most the
+    /// output's height (the rest is off the screen anyway).
     fn slide_distance(&self) -> f64 {
         let view_height = self.ws.view_size().h;
         if self.ws.nuri_band.height >= 1. {
@@ -329,13 +335,13 @@ impl<W: LayoutElement> Scratchpad<W> {
         f64::min(lowest, view_height)
     }
 
-    /// Whether it is on screen: shown, or still fading out.
+    /// Whether it is on screen: shown, or still fading or sliding out.
     fn is_visible(&self) -> bool {
         self.shown || self.anim.is_some()
     }
 
-    /// Shows or hides it with the `scratchpad-open-close` animation timing, starting from where it is
-    /// now, so a toggle in the middle of the animation reverses smoothly.
+    /// Shows or hides it with the `scratchpad-open-close` animation timing, starting from where
+    /// it is now, so a toggle in the middle of the animation reverses smoothly.
     fn set_shown(&mut self, shown: bool) {
         // An animation always runs towards the logical state (an invariant), so there is nothing
         // to do when the state does not change.
@@ -423,25 +429,20 @@ impl<W: LayoutElement> Scratchpads<W> {
         }
     }
 
-    /// The scratchpads on screen, topmost first: the shown one, then those still fading out.
-    pub(super) fn visible(&self) -> impl Iterator<Item = VisibleScratchpad<'_, W>> + '_ {
-        let shown = self.list.iter().filter(|sp| sp.shown);
-        let hiding = self.list.iter().filter(|sp| !sp.shown && sp.anim.is_some());
-        shown.chain(hiding).map(|sp| {
-            // The style is read here at every frame, so a config reload in the middle of the
-            // animation switches it at the same progress (with a jump on screen).
-            let show = sp.anim.as_ref();
-            let slide = sp.slide_from_top;
-            VisibleScratchpad {
-                ws: &sp.ws,
-                progress: sp.progress(),
-                offscreen: show.filter(|_| !slide).map(|show| &show.offscreen),
-                slide_distance: show.filter(|_| slide).map(|show| show.slide_distance),
-            }
-        })
+    /// The shown scratchpad, as it is drawn at this moment.
+    pub(super) fn shown_visible(&self) -> Option<VisibleScratchpad<'_, W>> {
+        Some(self.list[self.shown_idx()?].as_visible())
     }
 
-    /// Whether a scratchpad is on screen (shown or fading out).
+    /// The scratchpads on screen, topmost first: the shown one, then those still on their way
+    /// out.
+    pub(super) fn visible(&self) -> impl Iterator<Item = VisibleScratchpad<'_, W>> + '_ {
+        let hiding = self.list.iter().filter(|sp| !sp.shown && sp.anim.is_some());
+        let hiding = hiding.map(|sp| sp.as_visible());
+        self.shown_visible().into_iter().chain(hiding)
+    }
+
+    /// Whether a scratchpad is on screen (shown or on its way out).
     pub(super) fn is_visible(&self) -> bool {
         self.list.iter().any(|sp| sp.is_visible())
     }
@@ -450,7 +451,7 @@ impl<W: LayoutElement> Scratchpads<W> {
     fn shown_hides_on_backdrop_click(&self) -> bool {
         self.list
             .iter()
-            .any(|sp| sp.shown && sp.hide_on_backdrop_click)
+            .any(|sp| sp.shown && sp.config.hide_on_backdrop_click())
     }
 
     /// Whether a scratchpad is shown and not animating.
@@ -470,8 +471,8 @@ impl<W: LayoutElement> Scratchpads<W> {
             .iter()
             .filter(|sp| sp.is_visible())
             .map(|sp| {
-                let alpha = show_alpha(sp.progress()) * sp.backdrop_color.a;
-                (sp.backdrop_color, alpha)
+                let color = sp.config.backdrop_color();
+                (color, show_alpha(sp.progress()) * color.a)
             })
             .reduce(|best, next| if next.1 > best.1 { next } else { best })
     }
@@ -499,7 +500,8 @@ impl<W: LayoutElement> Scratchpads<W> {
 
     pub fn advance_animations(&mut self) {
         for sp in &mut self.list {
-            if sp.is_anim_done() {
+            // Over when it first arrives, like the progress.
+            if sp.anim.as_ref().is_some_and(|show| show.anim.is_clamped_done()) {
                 sp.anim = None;
             }
             sp.ws.advance_animations();
@@ -512,7 +514,8 @@ impl<W: LayoutElement> Scratchpads<W> {
             .any(|sp| sp.anim.is_some() || sp.ws.are_animations_ongoing())
     }
 
-    /// Like a switching workspace: pointer focus is not refreshed during the fade.
+    /// Like a switching workspace: pointer focus is not refreshed during the show or hide
+    /// animation.
     pub fn are_transitions_ongoing(&self) -> bool {
         self.list
             .iter()
@@ -616,7 +619,7 @@ impl<W: LayoutElement> Scratchpads<W> {
 
     fn apply_configs(&mut self, configs: &[ScratchpadConfig]) {
         for sp in &mut self.list {
-            sp.apply_config(configs.iter().find(|config| config.name == sp.name));
+            sp.apply_config(configs.iter().find(|config| config.name == sp.config.name));
         }
     }
 }
@@ -632,23 +635,23 @@ impl<W: LayoutElement> Workspace<W> {
         scale: f64,
     ) -> Rectangle<f64, Logical> {
         let band = self.nuri_band;
+        let round = |x: f64| (x * scale).round() / scale;
+        // A share of a length: at least one physical pixel, at most all of it.
+        let cut = |length: f64, share: f64| f64::min(length, round(length * share).max(1. / scale));
         if band.height < 1. {
-            let height = (area.size.h * band.height * scale).round().max(1.) / scale;
-            let height = f64::min(area.size.h, height);
+            let height = cut(area.size.h, band.height);
             let free = area.size.h - height;
             let top = match band.position {
                 ScratchpadPosition::Top => 0.,
                 ScratchpadPosition::Center => free / 2.,
                 ScratchpadPosition::Bottom => free,
             };
-            area.loc.y += (top * scale).round() / scale;
+            area.loc.y += round(top);
             area.size.h = height;
         }
         if band.width < 1. {
-            let width = (area.size.w * band.width * scale).round().max(1.) / scale;
-            let width = f64::min(area.size.w, width);
-            let left = ((area.size.w - width) / 2. * scale).round() / scale;
-            area.loc.x += left;
+            let width = cut(area.size.w, band.width);
+            area.loc.x += round((area.size.w - width) / 2.);
             area.size.w = width;
         }
         area
@@ -928,7 +931,7 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     fn nuri_scratch_find_by_name(&self, name: &str) -> Option<Loc> {
-        self.nuri_scratch_find(|sp| sp.name == name)
+        self.nuri_scratch_find(|sp| sp.config.name == name)
     }
 
     pub(super) fn nuri_scratch_find_window(&self, window: &W::Id) -> Option<Loc> {
@@ -1038,54 +1041,53 @@ impl<W: LayoutElement> Layout<W> {
 
     /// `toggle-scratchpad "name"`: shows the scratchpad on the focused monitor (moving it here if
     /// it is elsewhere, creating it if it does not exist), or hides it if it is shown here.
-    pub fn toggle_scratchpad(&mut self, name: &str) {
+    /// Returns what it did.
+    pub fn toggle_scratchpad(&mut self, name: &str) -> Toggled {
+        self.nuri_scratch_toggle_at(name).0
+    }
+
+    /// `toggle_scratchpad()`, with where the scratchpad is afterwards (`None` without outputs).
+    fn nuri_scratch_toggle_at(&mut self, name: &str) -> (Toggled, Option<Loc>) {
         let Some(active_monitor_idx) = self.nuri_active_monitor_idx() else {
-            return;
+            return (Toggled::Nothing, None);
         };
 
         let loc = self.nuri_scratch_find_or_create(name);
-
-        if let Loc::Monitor(mon_idx, _) = loc {
-            let sp = self.nuri_scratch_get_mut(loc);
-            if mon_idx == active_monitor_idx && sp.shown {
-                sp.set_shown(false);
-                return;
-            }
+        let sp = self.nuri_scratch_get_mut(loc);
+        // Read before the move to this monitor, which hides it on the way.
+        let was_shown = sp.shown;
+        if was_shown && matches!(loc, Loc::Monitor(mon_idx, _) if mon_idx == active_monitor_idx) {
+            sp.set_shown(false);
+            return (Toggled::Hidden, Some(loc));
         }
 
-        self.nuri_scratch_show_on_active(loc);
+        let loc = self.nuri_scratch_show_on_active(loc);
+        let toggled = if was_shown {
+            Toggled::MovedHere
+        } else {
+            Toggled::Shown
+        };
+        (toggled, Some(loc))
     }
 
     /// `toggle-scratchpad "name"` as the action runs it: the toggle, then the scratchpad's
-    /// `spawn-when-empty` command if this toggle showed it and it is empty
-    /// (`should_spawn_when_empty()`). The caller spawns the command it gets; its window opens
+    /// `spawn-when-empty` command if this toggle took it from hidden to shown (not one that only
+    /// moved it here from another monitor), it has no windows and the command is not already on
+    /// its way (`spawn_is_pending()`). The caller spawns the command it gets; its window opens
     /// in the scratchpad because the scratchpad is shown.
     pub fn nuri_scratch_toggle(&mut self, name: &str) -> Option<Vec<String>> {
-        let is_shown = |layout: &Self| {
-            layout
-                .nuri_scratch_iter()
-                .any(|(_, sp)| sp.name == name && sp.shown)
+        let (Toggled::Shown, Some(loc)) = self.nuri_scratch_toggle_at(name) else {
+            return None;
         };
-        let was_shown = is_shown(self);
-        self.toggle_scratchpad(name);
-        let is_shown = is_shown(self);
 
         let now = self.clock.now_unadjusted();
-        let loc = self.nuri_scratch_find(|sp| sp.name == name)?;
         let sp = self.nuri_scratch_get_mut(loc);
-        let spawn = should_spawn_when_empty(
-            was_shown,
-            is_shown,
-            sp.ws.has_windows(),
-            !sp.spawn_when_empty.is_empty(),
-            sp.spawn_pending,
-            now,
-        );
-        if !spawn {
+        if sp.ws.has_windows() || spawn_is_pending(sp.spawn_pending, now) {
             return None;
         }
+        let command = sp.config.spawn_when_empty()?.to_vec();
         sp.spawn_pending = Some(now);
-        Some(sp.spawn_when_empty.clone())
+        Some(command)
     }
 
     /// `move-window-to-scratchpad "name"`: moves the window (the focused one if `None`) into the
@@ -1127,7 +1129,7 @@ impl<W: LayoutElement> Layout<W> {
 
         // Already there: back out.
         if let Some(loc) = self.nuri_scratch_find_window(&id) {
-            if self.nuri_scratch_get(loc).name == name {
+            if self.nuri_scratch_get(loc).config.name == name {
                 self.nuri_scratch_move_out(loc, &id, activate);
                 return false;
             }
@@ -1629,12 +1631,13 @@ impl<W: LayoutElement> Layout<W> {
         None
     }
 
-    /// A click on the dim backdrop of a scratchpad shown on `output` (at a position with no
-    /// scratchpad window) hides it, unless its `hide-on-backdrop-click` is off. Returns whether
-    /// the click was on the backdrop: the caller consumes it then, hidden or not, so that it
-    /// never reaches what is under the backdrop. The caller checks that nothing above the layout
-    /// (layer-shell surfaces, grabs, the lock screen) takes the click.
-    pub fn nuri_scratch_hide_on_backdrop_click(
+    /// A press (click, tap or pen tip) at this position of `output`: whether it was on the dim
+    /// backdrop of a scratchpad shown there (a position with no scratchpad window). Such a press
+    /// hides the scratchpad, unless its `hide-on-backdrop-click` is off, and the caller consumes
+    /// it, hidden or not, so that it never reaches what is under the backdrop. The caller checks
+    /// that nothing above the layout (layer-shell surfaces, grabs, the lock screen) takes the
+    /// press.
+    pub fn nuri_scratch_press_on_backdrop(
         &mut self,
         output: &Output,
         pos_within_output: Point<f64, Logical>,
@@ -1960,12 +1963,13 @@ impl<W: LayoutElement> Layout<W> {
         let mut names = HashSet::new();
         let mut ids: HashSet<_> = self.workspaces().map(|(_, _, ws)| ws.id()).collect();
         for (mon, sp) in self.nuri_scratch_iter() {
-            assert!(names.insert(sp.name.clone()), "scratchpad names must be unique");
+            assert!(names.insert(sp.config.name.clone()), "scratchpad names must be unique");
             assert!(ids.insert(sp.ws.id()), "scratchpad workspace ids must be unique");
             assert!(sp.ws.name().is_none(), "scratchpad workspaces have no name");
             assert_eq!(self.clock, sp.ws.clock);
 
             let band = sp.ws.nuri_band;
+            assert_eq!(band, Band::of(&sp.config), "the band must follow the config");
             assert!(band.width > 0. && band.width <= 1.);
             assert!(band.height > 0. && band.height <= 1.);
             match mon {
@@ -2041,7 +2045,7 @@ impl<W: LayoutElement> Layout<W> {
                     .list
                     .iter()
                     .filter(|sp| sp.shown)
-                    .map(|sp| (mon.output_name().clone(), sp.name.clone()))
+                    .map(|sp| (mon.output_name().clone(), sp.config.name.clone()))
             })
             .collect()
     }
@@ -2050,7 +2054,7 @@ impl<W: LayoutElement> Layout<W> {
     #[cfg(test)]
     pub(super) fn nuri_scratch_name_of_window(&self, window: &W::Id) -> Option<String> {
         let loc = self.nuri_scratch_find_window(window)?;
-        Some(self.nuri_scratch_get(loc).name.clone())
+        Some(self.nuri_scratch_get(loc).config.name.clone())
     }
 
     /// For tests: whether a scratchpad is shown, whether it is animating and its show progress.

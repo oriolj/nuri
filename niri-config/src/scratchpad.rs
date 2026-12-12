@@ -16,10 +16,10 @@ pub struct Scratchpad {
     pub name: String,
     /// Share of the usable height the scratchpad's windows get.
     #[knuffel(child, unwrap(argument))]
-    pub height: Option<ScratchpadHeight>,
+    pub height: Option<ScratchpadShare>,
     /// Share of the usable width the scratchpad's windows get, centred.
     #[knuffel(child, unwrap(argument))]
-    pub width: Option<ScratchpadWidth>,
+    pub width: Option<ScratchpadShare>,
     /// Where a band with a reduced height sits in the usable height.
     #[knuffel(child, unwrap(argument))]
     pub position: Option<ScratchpadPosition>,
@@ -42,13 +42,9 @@ pub struct Scratchpad {
     pub layout: Option<WorkspaceLayoutPart>,
 }
 
-/// A share of the height: greater than 0, at most 1.
+/// A share of the usable height or width: greater than 0, at most 1.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ScratchpadHeight(pub f64);
-
-/// A share of the width: greater than 0, at most 1.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ScratchpadWidth(pub f64);
+pub struct ScratchpadShare(pub f64);
 
 /// Where a band with a reduced height sits in the usable height.
 #[derive(knuffel::DecodeScalar, Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -143,61 +139,34 @@ pub fn push_scratchpad(list: &mut Vec<Scratchpad>, part: Scratchpad) {
     }
 }
 
-/// Decodes a share: a number greater than 0 and at most 1. `None` after reporting the error.
-fn decode_share<S: knuffel::traits::ErrorSpan>(
-    val: &knuffel::span::Spanned<knuffel::ast::Literal, S>,
-    ctx: &mut knuffel::decode::Context<S>,
-    message: &'static str,
-) -> Option<f64> {
-    let value = match &**val {
-        knuffel::ast::Literal::Int(value) => i32::try_from(value).ok().map(f64::from),
-        knuffel::ast::Literal::Decimal(value) => f64::try_from(value).ok(),
-        _ => None,
-    };
-    match value {
-        Some(value) if value > 0. && value <= 1. => Some(value),
-        _ => {
-            ctx.emit_error(DecodeError::conversion(val, message));
-            None
+impl<S: knuffel::traits::ErrorSpan> knuffel::DecodeScalar<S> for ScratchpadShare {
+    fn type_check(
+        type_name: &Option<knuffel::span::Spanned<knuffel::ast::TypeName, S>>,
+        ctx: &mut knuffel::decode::Context<S>,
+    ) {
+        FloatOrInt::<0, 1>::type_check(type_name, ctx);
+    }
+
+    fn raw_decode(
+        val: &knuffel::span::Spanned<knuffel::ast::Literal, S>,
+        ctx: &mut knuffel::decode::Context<S>,
+    ) -> Result<Self, DecodeError<S>> {
+        let value = match &**val {
+            knuffel::ast::Literal::Int(value) => i32::try_from(value).ok().map(f64::from),
+            knuffel::ast::Literal::Decimal(value) => f64::try_from(value).ok(),
+            _ => None,
+        };
+        match value {
+            Some(value) if value > 0. && value <= 1. => Ok(Self(value)),
+            _ => {
+                ctx.emit_error(DecodeError::conversion(
+                    val,
+                    "must be a number greater than 0 and at most 1 (a share of the usable area)",
+                ));
+                // The error is reported; the value only has to be a valid one.
+                Ok(Self(1.))
+            }
         }
-    }
-}
-
-impl<S: knuffel::traits::ErrorSpan> knuffel::DecodeScalar<S> for ScratchpadHeight {
-    fn type_check(
-        type_name: &Option<knuffel::span::Spanned<knuffel::ast::TypeName, S>>,
-        ctx: &mut knuffel::decode::Context<S>,
-    ) {
-        FloatOrInt::<0, 1>::type_check(type_name, ctx);
-    }
-
-    fn raw_decode(
-        val: &knuffel::span::Spanned<knuffel::ast::Literal, S>,
-        ctx: &mut knuffel::decode::Context<S>,
-    ) -> Result<Self, DecodeError<S>> {
-        let message = "scratchpad height must be a number greater than 0 and at most 1 \
-                       (a share of the usable height)";
-        let value = decode_share(val, ctx, message);
-        Ok(Self(value.unwrap_or(Scratchpad::DEFAULT_HEIGHT)))
-    }
-}
-
-impl<S: knuffel::traits::ErrorSpan> knuffel::DecodeScalar<S> for ScratchpadWidth {
-    fn type_check(
-        type_name: &Option<knuffel::span::Spanned<knuffel::ast::TypeName, S>>,
-        ctx: &mut knuffel::decode::Context<S>,
-    ) {
-        FloatOrInt::<0, 1>::type_check(type_name, ctx);
-    }
-
-    fn raw_decode(
-        val: &knuffel::span::Spanned<knuffel::ast::Literal, S>,
-        ctx: &mut knuffel::decode::Context<S>,
-    ) -> Result<Self, DecodeError<S>> {
-        let message = "scratchpad width must be a number greater than 0 and at most 1 \
-                       (a share of the usable width)";
-        let value = decode_share(val, ctx, message);
-        Ok(Self(value.unwrap_or(Scratchpad::DEFAULT_WIDTH)))
     }
 }
 
@@ -205,6 +174,12 @@ impl<S: knuffel::traits::ErrorSpan> knuffel::DecodeScalar<S> for ScratchpadWidth
 mod tests {
     use super::*;
     use crate::{Config, PresetSize};
+
+    /// The config with one scratchpad section "a" with this body, or the parse error.
+    fn section(body: &str) -> Result<Scratchpad, miette::Report> {
+        let config = Config::parse_mem(&format!("scratchpad \"a\" {{ {body} }}"))?;
+        Ok(config.nuri_scratchpads[0].clone())
+    }
 
     #[test]
     fn parse_section_and_rule() {
@@ -270,19 +245,39 @@ mod tests {
     }
 
     #[test]
-    fn height_of_one_and_integers() {
-        let config = Config::parse_mem(r#"scratchpad "a" { height 1; }"#).unwrap();
-        assert_eq!(config.nuri_scratchpads[0].height(), 1.);
-        let config = Config::parse_mem(r#"scratchpad "a" { height 1.0; }"#).unwrap();
-        assert_eq!(config.nuri_scratchpads[0].height(), 1.);
+    fn shares_take_integers_and_decimals_up_to_one() {
+        for option in ["height", "width"] {
+            let share = |value: &str| {
+                let section = section(&format!("{option} {value};")).unwrap();
+                (section.height(), section.width())
+            };
+            let both = |value: f64| match option {
+                "height" => (value, 1.),
+                _ => (1., value),
+            };
+            assert_eq!(share("1"), both(1.), "{option}");
+            assert_eq!(share("1.0"), both(1.), "{option}");
+            assert_eq!(share("0.25"), both(0.25), "{option}");
+        }
+    }
+
+    #[test]
+    fn invalid_shares_are_rejected() {
+        for option in ["height", "width"] {
+            for value in ["0", "0.0", "-0.5", "1.5", "2", "\"half\"", "true"] {
+                let err = section(&format!("{option} {value};")).unwrap_err();
+                let report = format!("{err:?}");
+                assert!(
+                    report.contains("must be a number greater than 0 and at most 1"),
+                    "{option} {value}: {report}"
+                );
+            }
+        }
     }
 
     #[test]
     fn slide_from_top_is_a_flag_that_is_off_by_default() {
-        let slide = |body: &str| {
-            let text = format!("scratchpad \"a\" {{ {body} }}");
-            Config::parse_mem(&text).unwrap().nuri_scratchpads[0].slide_from_top()
-        };
+        let slide = |body: &str| section(body).unwrap().slide_from_top();
         assert!(!slide(""));
         assert!(!slide("height 0.5;"));
         assert!(slide("slide-from-top;"));
@@ -292,10 +287,7 @@ mod tests {
 
     #[test]
     fn hide_on_backdrop_click_is_an_explicit_bool_that_is_true_by_default() {
-        let hide = |body: &str| {
-            let text = format!("scratchpad \"a\" {{ {body} }}");
-            Config::parse_mem(&text).unwrap().nuri_scratchpads[0].hide_on_backdrop_click()
-        };
+        let hide = |body: &str| section(body).unwrap().hide_on_backdrop_click();
         assert!(hide(""));
         assert!(hide("height 0.5;"));
         assert!(hide("hide-on-backdrop-click true;"));
@@ -309,17 +301,13 @@ mod tests {
             "hide-on-backdrop-click \"no\";",
             "hide-on-backdrop-click 0;",
         ] {
-            let text = format!("scratchpad \"a\" {{ {body} }}");
-            assert!(Config::parse_mem(&text).is_err(), "{text}");
+            assert!(section(body).is_err(), "{body}");
         }
     }
 
     #[test]
     fn position_values() {
-        let position = |body: &str| {
-            let text = format!("scratchpad \"a\" {{ {body} }}");
-            Config::parse_mem(&text).map(|config| config.nuri_scratchpads[0].position())
-        };
+        let position = |body: &str| section(body).map(|section| section.position());
         assert_eq!(position("").unwrap(), ScratchpadPosition::Center);
         assert_eq!(position("position \"center\";").unwrap(), ScratchpadPosition::Center);
         assert_eq!(position("position \"top\";").unwrap(), ScratchpadPosition::Top);
@@ -330,11 +318,8 @@ mod tests {
     }
 
     #[test]
-    fn backdrop_color_replaces_backdrop_opacity() {
-        let color = |body: &str| {
-            let text = format!("scratchpad \"a\" {{ {body} }}");
-            Config::parse_mem(&text).map(|config| config.nuri_scratchpads[0].backdrop_color())
-        };
+    fn backdrop_color_is_a_color_with_its_alpha() {
+        let color = |body: &str| section(body).map(|section| section.backdrop_color());
         assert_eq!(
             color("backdrop-color \"#102030\";").unwrap(),
             Color::from_rgba8_unpremul(0x10, 0x20, 0x30, 0xff)
@@ -346,16 +331,13 @@ mod tests {
         assert_eq!(color("backdrop-color \"transparent\";").unwrap().a, 0.);
         assert!(color("backdrop-color \"nonsense\";").is_err());
         assert!(color("backdrop-color;").is_err());
-        // The old option is gone, not kept beside the new one.
-        assert!(color("backdrop-opacity 0.2;").is_err());
     }
 
     #[test]
     fn spawn_when_empty_takes_a_command_and_its_arguments() {
         let command = |body: &str| {
-            let text = format!("scratchpad \"a\" {{ {body} }}");
-            let config = Config::parse_mem(&text).unwrap();
-            config.nuri_scratchpads[0].spawn_when_empty().map(<[_]>::to_vec)
+            let section = section(body).unwrap();
+            section.spawn_when_empty().map(<[_]>::to_vec)
         };
         assert_eq!(command(""), None);
         assert_eq!(command("spawn-when-empty \"foot\";"), Some(vec!["foot".to_owned()]));
@@ -365,7 +347,7 @@ mod tests {
         );
         // Without a command it is as if it were not there.
         assert_eq!(command("spawn-when-empty;"), None);
-        assert!(Config::parse_mem(r#"scratchpad "a" { spawn-when-empty 1; }"#).is_err());
+        assert!(section("spawn-when-empty 1;").is_err());
     }
 
     #[test]
@@ -409,41 +391,6 @@ mod tests {
             Kind::Spring(params) if params.stiffness == 600
         ));
         assert!(Config::parse_mem("animations { scratchpad-open-close { bogus; }; }").is_err());
-    }
-
-    #[test]
-    fn invalid_heights_are_rejected() {
-        for height in ["0", "0.0", "-0.5", "1.5", "2", "\"half\"", "true"] {
-            let text = format!("scratchpad \"a\" {{ height {height}; }}");
-            let err = Config::parse_mem(&text).unwrap_err();
-            let report = format!("{:?}", miette::Report::new(err));
-            assert!(
-                report.contains("greater than 0 and at most 1"),
-                "height {height}: {report}"
-            );
-        }
-    }
-
-    #[test]
-    fn width_of_one_and_integers() {
-        let config = Config::parse_mem(r#"scratchpad "a" { width 1; }"#).unwrap();
-        assert_eq!(config.nuri_scratchpads[0].width(), 1.);
-        let config = Config::parse_mem(r#"scratchpad "a" { width 0.25; }"#).unwrap();
-        assert_eq!(config.nuri_scratchpads[0].width(), 0.25);
-        assert_eq!(config.nuri_scratchpads[0].height(), 1.);
-    }
-
-    #[test]
-    fn invalid_widths_are_rejected() {
-        for width in ["0", "0.0", "-0.5", "1.5", "2", "\"half\"", "true"] {
-            let text = format!("scratchpad \"a\" {{ width {width}; }}");
-            let err = Config::parse_mem(&text).unwrap_err();
-            let report = format!("{:?}", miette::Report::new(err));
-            assert!(
-                report.contains("scratchpad width must be a number greater than 0 and at most 1"),
-                "width {width}: {report}"
-            );
-        }
     }
 
     #[test]

@@ -364,13 +364,13 @@ passing in front if possible", "the width should be configurable".
   (`open-focused false`), so a bare `hide-on-backdrop-click` is a parse error. With `false` a
   click or tap on the backdrop is still taken and consumed (it never reaches what is
   underneath; a click still focuses that output and takes the keyboard from an on-demand layer
-  surface) but does not hide. Gated in `Layout::nuri_scratch_hide_on_backdrop_click()`, the one
+  surface) but does not hide. Gated in `Layout::nuri_scratch_press_on_backdrop()`, the one
   function behind the mouse, touch and pen paths, which now returns "was on the backdrop". The
   drag-and-drop hold is unchanged;
 - **`spawn-when-empty "cmd" "arg"…`** (shaped like `spawn-at-startup`): when `toggle-scratchpad`
   takes the scratchpad from hidden to shown and it has no windows, the action spawns the
-  command, without an activation token. The decision is a pure function
-  (`should_spawn_when_empty()`); the duplicate guard is a per-scratchpad timestamp of the last
+  command, without an activation token. The decision is `Layout::nuri_scratch_toggle()`
+  (what the toggle did, and `spawn_is_pending()`); the duplicate guard is a per-scratchpad timestamp of the last
   spawn (the unadjusted clock), cleared at the refresh that sees a window in the scratchpad,
   and worth 2 s otherwise. No timer. Only the action spawns (`Layout::nuri_scratch_toggle()`,
   called from `src/input/nuri_scratchpad.rs`); `Layout::toggle_scratchpad()` itself never does.

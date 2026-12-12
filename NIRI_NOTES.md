@@ -518,8 +518,10 @@ Learned building the reduced-height scratchpad (the console), 2026-12-11:
 
 - One animation value per scratchpad, the show progress (0 hidden, 1 shown, the
   `scratchpad-open-close` config), drives everything; the style only decides how it is drawn.
+  The style has one owner, `ShowStyle` (`Still`, `Fade(buffer)`, `Slide(distance)`), built by
+  `Scratchpad::style()` for each `VisibleScratchpad`; the render path matches on it.
   `Monitor::nuri_scratch_show_transform()` turns a scratchpad on screen into a `ShowTransform`
-  (offset, alpha, zoom, offscreen or not), which the render path uses and the tests read, since
+  (offset, alpha, zoom), which the render path uses and the tests read, since
   the test harness has no renderer.
 - Fade (the default): alpha and a zoom from 1.04, through the offscreen buffer. Slide
   (`slide-from-top` in the scratchpad's section): offset from `-distance` to 0, drawn directly,
@@ -534,17 +536,19 @@ Learned building the reduced-height scratchpad (the console), 2026-12-11:
   reversed animation keeps it, so a second toggle turns back from where it is on screen. It
   reads the tiles' current sizes: a window not yet resized after a config or scale change
   counts with its old size for that one animation.
-- **A slide uses the clamped spring** (`Animation::clamped_value()` and `is_clamped_done()`,
-  as upstream does for a tile's alpha and resize progress and a window's open): it stops when it
-  first reaches its target and the animation is dropped then (`Scratchpad::progress()`,
-  `is_anim_done()`). Clamping each sample of `value()` is not enough: an underdamped spring
-  that undershoots on the hide comes back above 0 and the hidden console peeks out again, and
-  on the show it would sit still at the end while the spring settles, with input still treated
-  as mid-transition. Overshooting is wrong for a slide in any case: past its place it opens a
-  gap of backdrop between the top of the screen (or the bar) and the windows.
-  `show_slide_offset()` keeps a hard clamp as well, since `clamped_value()` is "best effort".
-  The backdrop reads the same progress, so it stops with the slide. The fade keeps `value()`
-  and `is_done()`.
+- **The show progress is the clamped spring, for both styles** (`Animation::clamped_value()`
+  and `is_clamped_done()`, as upstream does for a tile's alpha and resize progress and a
+  window's open): it stops when it first reaches its target and the animation is dropped then
+  (`Scratchpad::progress()`, `Scratchpads::advance_animations()`). Clamping each sample of
+  `value()` is not enough: an underdamped spring that undershoots on the hide comes back above
+  0 and the hidden console peeks out again, and on the show it would sit still at the end while
+  the spring settles, with input still treated as mid-transition. Overshooting is wrong for a
+  slide in any case: past its place it opens a gap of backdrop between the top of the screen
+  (or the bar) and the windows. `show_slide_offset()` keeps a hard clamp as well, since
+  `clamped_value()` is "best effort". The backdrop reads the same progress, so it stops with
+  the scratchpad. The fade is clamped too since 2026-12-12 (it used `value()` and `is_done()`
+  before, so an underdamped spring made the alpha and the backdrop bounce); with the default,
+  critically damped spring nothing changes.
 - **Hit-testing follows the slide while it comes in**, the rest does not.
   `Monitor::nuri_scratch_hit_geo()` moves the geometry by the same rounded offset as the
   render for `window_under`, the resize edges and the backdrop test (one function, so the three
@@ -562,7 +566,7 @@ Learned building the reduced-height scratchpad (the console), 2026-12-11:
   those above the top layer, and by `nuri_render_scratchpads()` (the hook in
   `render_workspaces()`) for the rest, followed by the backdrop, which therefore stays under the
   bar. Each scratchpad on screen is drawn by exactly one of the two. The predicate is
-  `slide_distance.is_some()`, the same "is sliding" that selects the offset and the crop, so the
+  `ShowStyle::Slide`, the same "is sliding" that selects the offset and the crop, so the
   order changes on the frame the animation is dropped, when the console is in its band and no
   longer overlaps the bar. Not lifted with it: a window being dragged (it stays where upstream
   draws it, under the top layer, hence under the console for the length of the slide) and the
@@ -579,32 +583,40 @@ Learned building the reduced-height scratchpad (the console), 2026-12-11:
   that shape, and a fix of the Crop element upstream should be taken over here.
 - The style is read from the scratchpad at every frame, not stored in the animation, so a
   reload that flips the flag in the middle of an animation switches style at the same progress
-  (a visible jump, once). The flag is applied in `Scratchpad::apply_config()` with the other
-  fields, so a removed section resets it.
+  (a visible jump, once). It is read from the scratchpad's section (`Scratchpad::config`), which
+  `apply_config()` replaces whole, so a removed section resets it.
 - The timing is `animations.scratchpad_open_close` (2026-12-12; `workspace-switch` before, and
   the same default values). **A new animation entry does not need upstream's private
   `Animation::decode_node`**: the fork's type decodes by calling the public
   `knuffel::Decode` impl of an upstream entry with the same defaults (`WorkspaceSwitchAnim`)
   and re-wrapping the result. If upstream changes `workspace-switch`'s default, ours follows.
   Global `off` and `slowdown` need nothing: they live in the clock, not in the entry.
-- `hide-on-backdrop-click` (2026-12-12) is the same kind of per-scratchpad field; it is read in
-  `Layout::nuri_scratch_hide_on_backdrop_click()`, which returns whether the press was on the
+- `hide-on-backdrop-click` (2026-12-12) is read from the section the same way, in
+  `Layout::nuri_scratch_press_on_backdrop()`, which returns whether the press was on the
   backdrop (consumed by the caller) and hides only when it is true.
 - **Config conventions taken from upstream** (2026-12-12, after an outside review): an option
   that is on by default is an `Option<bool>` with an explicit argument (`open-focused false`),
   never a `Flag` (every upstream flag is off by default, and a bare node would read as "on");
   colors are a `Color` with the alpha inside (`backdrop-color`), not a separate opacity;
   enum-valued options are quoted strings decoded with `knuffel::DecodeScalar` (`position "top"`).
-- `spawn-when-empty`: the layout only decides (`Layout::nuri_scratch_toggle()` returns the
-  command, `should_spawn_when_empty()` is the pure rule); `State` spawns it with upstream's
-  `Spawner::spawn(command, None)`. The pending mark uses `Clock::now_unadjusted()`, so the
-  animation slowdown does not stretch the two seconds, and tests drive it with the test clock.
-- The slide flag is not in `Op::NuriScratchpadConfig`, to add no lines to an upstream file (the
-  op lives in `src/layout/tests.rs`). The width and the position are not there either, but the
-  op's handler in the fork's test file derives them from the height, so the randomized test
-  does run narrow, centred and bottom bands. So the randomized test runs `slide_distance()` (every toggle
-  measures it) but never the clamped progress or the moved hit-test: those have only the
-  hand-written tests.
+- `spawn-when-empty`: the layout only decides. `Layout::toggle_scratchpad()` returns what it
+  did (`Toggled`: nothing without outputs, hidden, shown, moved here from another monitor) and
+  never spawns; `Layout::nuri_scratch_toggle()`, which the action calls, returns the command
+  when the toggle took the scratchpad from hidden to shown, it is empty and no spawn is on its
+  way (`spawn_is_pending()`); `State` spawns it with upstream's `Spawner::spawn(command, None)`.
+  The pending mark uses `Clock::now_unadjusted()`, so the animation slowdown does not stretch
+  the two seconds, and tests drive it with the test clock.
+- A scratchpad holds its section whole (`Scratchpad::config`, the defaults from
+  `ScratchpadConfig::with_defaults()` without one) and reads it through the section's
+  accessors, the one place the defaults live; `Band::default()` uses the same constants.
+- **The randomized tests run every option but through one number.** `Op::NuriScratchpadConfig`
+  has only a height (more fields would add lines to an upstream file, `src/layout/tests.rs`);
+  its handler in the fork's test file maps each of the three heights to a whole section by a
+  table: 0.3 a narrow centred band with `spawn-when-empty`, 0.5 a bottom band with
+  `slide-from-top`, 1 a narrow band of full height. `Op::ToggleScratchpad` calls
+  `nuri_scratch_toggle()` (through `nuri_scratchpad::toggle()`, the command is dropped), so the
+  slide (its distance, the clamped progress) and the spawn decision run there too. The moved
+  hit-test is covered by the hand-written tests.
 
 ### Mirrored upstream code
 

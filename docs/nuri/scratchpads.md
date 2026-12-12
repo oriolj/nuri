@@ -246,7 +246,8 @@ the fade of its backdrop) has its own entry in niri's
 [`animations` section](../wiki/Configuration:-Animations.md), `scratchpad-open-close`. It takes
 what every niri animation takes (`off`, `spring`, or `duration-ms` with a `curve`) and follows the
 global `off` and `slowdown`. It defaults to the values of `workspace-switch` and is independent of
-it. A slide stops when it first reaches its place, so an underdamped spring does not bounce there.
+it. The fade and the slide both stop when they first arrive, so an underdamped spring does not
+bounce there.
 
 ```kdl
 animations {
