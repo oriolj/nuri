@@ -57,6 +57,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
 use super::monitor::{Monitor, MonitorAddWindowTarget};
+use super::pinned::Pinned;
 use super::tile::Tile;
 use super::workspace::{Workspace, WorkspaceAddWindowTarget, WorkspaceId};
 use super::{
@@ -226,6 +227,10 @@ pub struct Scratchpads<W: LayoutElement> {
     /// Used on the layout's own list only: a dragged window was dropped into a scratchpad since
     /// the IPC last looked (`Layout::nuri_scratch_take_ipc_resync()`).
     ipc_resync: Cell<bool>,
+    /// The pinned layer of this monitor (or the pinned windows waiting without outputs): not a
+    /// scratchpad and never in `list`, see `src/layout/pinned.rs`. It is held here so that the
+    /// hooks that call this struct reach it too.
+    pub(super) pinned: Pinned<W>,
 }
 
 /// A scratchpad on screen, for rendering.
@@ -235,6 +240,15 @@ pub(super) struct VisibleScratchpad<'a, W: LayoutElement> {
     pub progress: f64,
     /// How it is drawn at this moment.
     pub style: ShowStyle<'a>,
+}
+
+/// Where a window that is in no workspace list is (`Layout::nuri_scratch_find_window()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OffList {
+    /// In this scratchpad.
+    Scratchpad(Loc),
+    /// In a pinned layer (`src/layout/pinned.rs`).
+    Pinned,
 }
 
 /// Where a scratchpad is.
@@ -252,6 +266,7 @@ impl<W: LayoutElement> Default for Scratchpads<W> {
             list: Vec::new(),
             backdrop: SolidColorBuffer::new((0., 0.), [0., 0., 0., 1.]),
             ipc_resync: Cell::new(false),
+            pinned: Pinned::default(),
         }
     }
 }
@@ -547,12 +562,16 @@ impl<W: LayoutElement> Scratchpads<W> {
         self.backdrop_pick().map_or(0., |(_, alpha)| alpha)
     }
 
+    /// The workspaces that are in no workspace list: the scratchpads', then the pinned layer.
     pub fn workspaces(&self) -> impl Iterator<Item = &Workspace<W>> + '_ {
-        self.list.iter().map(|sp| &sp.ws)
+        let scratchpads = self.list.iter().map(|sp| &sp.ws);
+        scratchpads.chain(self.pinned.workspace())
     }
 
+    /// `workspaces()`, mutable.
     pub fn workspaces_mut(&mut self) -> impl Iterator<Item = &mut Workspace<W>> + '_ {
-        self.list.iter_mut().map(|sp| &mut sp.ws)
+        let scratchpads = self.list.iter_mut().map(|sp| &mut sp.ws);
+        scratchpads.chain(self.pinned.workspace_mut())
     }
 
     pub fn windows(&self) -> impl Iterator<Item = &W> + '_ {
@@ -571,20 +590,28 @@ impl<W: LayoutElement> Scratchpads<W> {
             }
             sp.ws.advance_animations();
         }
+        if let Some(ws) = self.pinned.workspace_mut() {
+            ws.advance_animations();
+        }
     }
 
     pub fn are_animations_ongoing(&self) -> bool {
+        let pinned = self.pinned.workspace();
         self.list
             .iter()
             .any(|sp| sp.anim.is_some() || sp.ws.are_animations_ongoing())
+            || pinned.is_some_and(|ws| ws.are_animations_ongoing())
     }
 
     /// Like a switching workspace: pointer focus is not refreshed during the show or hide
     /// animation.
     pub fn are_transitions_ongoing(&self) -> bool {
+        // The pinned layer is always on screen, like the active workspace.
+        let pinned = self.pinned.workspace();
         self.list
             .iter()
             .any(|sp| sp.anim.is_some() || (sp.shown && sp.ws.are_transitions_ongoing()))
+            || pinned.is_some_and(|ws| ws.are_transitions_ongoing())
     }
 
     /// Hook at the start of `Monitor::update_render_elements()`, given whether the monitor is
@@ -613,6 +640,7 @@ impl<W: LayoutElement> Scratchpads<W> {
                 sp.ws.update_render_elements(is_active, RenderLayer::Normal);
             }
         }
+        self.pinned.update_render_elements();
 
         // The backdrop covers the monitor's view, whatever the scratchpads' own sizes. The buffer
         // holds the color at full opacity; its alpha and its fade are the alpha it is rendered
@@ -670,6 +698,7 @@ impl<W: LayoutElement> Scratchpads<W> {
                 }
             }
         }
+        self.pinned.refresh(ongoing_scrolling_dnd);
     }
 
     /// Moves a scratchpad onto another output (or none), hidden.
@@ -806,7 +835,7 @@ fn config_names(config: &niri_config::Config) -> Vec<&str> {
 
 /// The monitors of a monitor set: a free function, so that `Layout::nuri_scratchpads` stays
 /// borrowable next to it.
-fn monitors_mut<W: LayoutElement>(set: &mut MonitorSet<W>) -> &mut [Monitor<W>] {
+pub(super) fn monitors_mut<W: LayoutElement>(set: &mut MonitorSet<W>) -> &mut [Monitor<W>] {
     match set {
         MonitorSet::Normal { monitors, .. } => monitors,
         MonitorSet::NoOutputs { .. } => &mut [],
@@ -814,7 +843,8 @@ fn monitors_mut<W: LayoutElement>(set: &mut MonitorSet<W>) -> &mut [Monitor<W>] 
 }
 
 impl<W: LayoutElement> Monitor<W> {
-    /// The monitor's workspaces followed by its scratchpads, for `Layout::workspaces_mut()`.
+    /// The monitor's workspaces followed by its scratchpads and its pinned layer, for
+    /// `Layout::workspaces_mut()`.
     pub(super) fn nuri_workspaces_mut(&mut self) -> impl Iterator<Item = &mut Workspace<W>> + '_ {
         self.workspaces
             .iter_mut()
@@ -1001,7 +1031,7 @@ impl<W: LayoutElement> Monitor<W> {
 }
 
 impl<W: LayoutElement> Layout<W> {
-    fn nuri_monitors(&self) -> &[Monitor<W>] {
+    pub(super) fn nuri_monitors(&self) -> &[Monitor<W>] {
         match &self.monitor_set {
             MonitorSet::Normal { monitors, .. } => monitors,
             MonitorSet::NoOutputs { .. } => &[],
@@ -1064,18 +1094,35 @@ impl<W: LayoutElement> Layout<W> {
         self.nuri_scratch_find(|sp| sp.config.name == name)
     }
 
-    pub(super) fn nuri_scratch_find_window(&self, window: &W::Id) -> Option<Loc> {
+    /// The scratchpad a window is in.
+    pub(super) fn nuri_scratch_loc_of_window(&self, window: &W::Id) -> Option<Loc> {
         self.nuri_scratch_find(|sp| sp.ws.has_window(window))
     }
 
-    pub(super) fn nuri_scratch_ws(&self, window: &W::Id) -> Option<&Workspace<W>> {
-        let loc = self.nuri_scratch_find_window(window)?;
-        Some(&self.nuri_scratch_get(loc).ws)
+    /// Hook of `Layout::remove_window()` and `store_unmap_snapshot()`: where a window that is
+    /// in no workspace list is, a scratchpad or a pinned layer.
+    pub(super) fn nuri_scratch_find_window(&self, window: &W::Id) -> Option<OffList> {
+        if let Some(loc) = self.nuri_scratch_loc_of_window(window) {
+            return Some(OffList::Scratchpad(loc));
+        }
+        self.nuri_pinned_has_window(window).then_some(OffList::Pinned)
     }
 
+    /// The workspace of a window that is in no workspace list: its scratchpad's, or the pinned
+    /// layer it is in. For the per-window hooks, which do the same for both.
+    pub(super) fn nuri_scratch_ws(&self, window: &W::Id) -> Option<&Workspace<W>> {
+        match self.nuri_scratch_loc_of_window(window) {
+            Some(loc) => Some(&self.nuri_scratch_get(loc).ws),
+            None => self.nuri_pinned_ws(window),
+        }
+    }
+
+    /// `nuri_scratch_ws()`, mutable.
     pub(super) fn nuri_scratch_ws_mut(&mut self, window: &W::Id) -> Option<&mut Workspace<W>> {
-        let loc = self.nuri_scratch_find_window(window)?;
-        Some(&mut self.nuri_scratch_get_mut(loc).ws)
+        match self.nuri_scratch_loc_of_window(window) {
+            Some(loc) => Some(&mut self.nuri_scratch_get_mut(loc).ws),
+            None => self.nuri_pinned_ws_mut(window),
+        }
     }
 
     /// Takes a scratchpad out of wherever it is.
@@ -1265,7 +1312,7 @@ impl<W: LayoutElement> Layout<W> {
         let activate = focus && was_focused;
 
         // Already there: back out.
-        if let Some(loc) = self.nuri_scratch_find_window(&id) {
+        if let Some(loc) = self.nuri_scratch_loc_of_window(&id) {
             if self.nuri_scratch_get(loc).config.name == name {
                 self.nuri_scratch_move_out(loc, &id, activate);
                 return false;
@@ -1442,7 +1489,7 @@ impl<W: LayoutElement> Layout<W> {
                 shown_on(mon_idx)
             }
             AddWindowTarget::Workspace(id) => self.nuri_scratch_find(|sp| sp.ws.id() == *id),
-            AddWindowTarget::NextTo(next_to) => self.nuri_scratch_find_window(next_to),
+            AddWindowTarget::NextTo(next_to) => self.nuri_scratch_loc_of_window(next_to),
         }
     }
 
@@ -1510,7 +1557,7 @@ impl<W: LayoutElement> Layout<W> {
     /// own check).
     pub(super) fn nuri_scratch_remove_window(
         &mut self,
-        loc: Loc,
+        loc: OffList,
         window: &W::Id,
         transaction: Transaction,
     ) -> Option<RemovedTile<W>> {
@@ -1520,7 +1567,10 @@ impl<W: LayoutElement> Layout<W> {
                 self.interactive_move_end(window);
             }
         }
-        let ws = &mut self.nuri_scratch_get_mut(loc).ws;
+        let ws = match loc {
+            OffList::Scratchpad(loc) => &mut self.nuri_scratch_get_mut(loc).ws,
+            OffList::Pinned => self.nuri_pinned_ws_mut(window)?,
+        };
         Some(ws.remove_tile(window, transaction))
     }
 
@@ -1532,7 +1582,7 @@ impl<W: LayoutElement> Layout<W> {
         output: &Output,
         start_pos_within_output: Point<f64, Logical>,
     ) -> Option<bool> {
-        let loc = self.nuri_scratch_find_window(window_id)?;
+        let loc = self.nuri_scratch_loc_of_window(window_id)?;
         let Some((tile, tile_pos)) = self.nuri_scratch_shown_tile(loc, window_id, output) else {
             return Some(false);
         };
@@ -1599,7 +1649,7 @@ impl<W: LayoutElement> Layout<W> {
         window: &W::Id,
         output: &Output,
     ) -> Option<(Point<f64, Logical>, f64)> {
-        let loc = self.nuri_scratch_find_window(window)?;
+        let loc = self.nuri_scratch_loc_of_window(window)?;
         let (_, tile_pos) = self.nuri_scratch_shown_tile(loc, window, output)?;
         Some((tile_pos, 1.))
     }
@@ -1811,8 +1861,9 @@ impl<W: LayoutElement> Layout<W> {
         &self,
         wl_surface: &WlSurface,
     ) -> Option<(&W, Option<&Output>)> {
-        self.nuri_scratch_iter().find_map(|(mon, sp)| {
-            let window = sp.ws.find_wl_surface(wl_surface)?;
+        let scratchpads = self.nuri_scratch_iter().map(|(mon, sp)| (mon, &sp.ws));
+        scratchpads.chain(self.nuri_pinned_iter()).find_map(|(mon, ws)| {
+            let window = ws.find_wl_surface(wl_surface)?;
             Some((window, mon.map(|mon| &mon.output)))
         })
     }
@@ -1847,16 +1898,20 @@ impl<W: LayoutElement> Layout<W> {
             .popup_target_rect(window, overflow)
     }
 
-    /// Hook of `Layout::should_trigger_focus_follows_mouse_on()`: only on a shown scratchpad.
+    /// Hook of `Layout::should_trigger_focus_follows_mouse_on()`: only on a shown scratchpad,
+    /// and never on a pinned window, which does not take the focus (upstream looks the window
+    /// up in the workspace lists and unwraps).
     pub(super) fn nuri_scratch_window_is_shown(&self, window: &W::Id) -> Option<bool> {
-        let loc = self.nuri_scratch_find_window(window)?;
+        let Some(loc) = self.nuri_scratch_loc_of_window(window) else {
+            return self.nuri_pinned_has_window(window).then_some(false);
+        };
         Some(self.nuri_scratch_get(loc).shown)
     }
 
     /// Hook of `Layout::activate_window()` and `activate_window_without_raising()`: activating a
     /// window of a hidden scratchpad shows the scratchpad on its monitor.
     pub(super) fn nuri_scratch_activate_window(&mut self, window: &W::Id, raise: bool) -> bool {
-        let Some(loc) = self.nuri_scratch_find_window(window) else {
+        let Some(loc) = self.nuri_scratch_loc_of_window(window) else {
             return false;
         };
 
@@ -1883,6 +1938,12 @@ impl<W: LayoutElement> Layout<W> {
                 f(tile.window(), mon.map(|mon| &mon.output), None, layout);
             }
         }
+        // Pinned windows have no workspace either, but they are on screen: with their position.
+        for (mon, ws) in self.nuri_pinned_iter() {
+            for (tile, layout) in ws.tiles_with_ipc_layouts() {
+                f(tile.window(), mon.map(|mon| &mon.output), None, layout);
+            }
+        }
     }
 
     /// Hook of `Layout::with_windows_mut()`.
@@ -1900,10 +1961,13 @@ impl<W: LayoutElement> Layout<W> {
         }
     }
 
-    /// Hook of `Layout::windows()`, and the IPC event stream (`src/ipc/server/nuri_scratchpad.rs`).
+    /// Hook of `Layout::windows()`, and the IPC event stream (`src/ipc/server/nuri_scratchpad.rs`):
+    /// the windows that are in no workspace list, those of the scratchpads and the pinned ones.
     pub fn nuri_scratch_windows(&self) -> impl Iterator<Item = (Option<&Monitor<W>>, &W)> + '_ {
-        self.nuri_scratch_iter()
-            .flat_map(|(mon, sp)| sp.ws.windows().map(move |win| (mon, win)))
+        let scratchpads = self.nuri_scratch_iter().map(|(mon, sp)| (mon, &sp.ws));
+        scratchpads
+            .chain(self.nuri_pinned_iter())
+            .flat_map(|(mon, ws)| ws.windows().map(move |win| (mon, win)))
     }
 
     /// Hook of the Alt-Tab list (`src/ui/mru.rs`): every scratchpad window with its output and
@@ -1929,13 +1993,15 @@ impl<W: LayoutElement> Layout<W> {
         Some(niri_config::WorkspaceReference::Id(id.get()))
     }
 
-    /// Hook of `Layout::find_workspace_by_ref()`: a scratchpad's workspace is never a target.
+    /// Hook of `Layout::find_workspace_by_ref()`: a scratchpad's workspace is never a target,
+    /// nor is a pinned layer.
     pub(super) fn nuri_scratch_is_ref(&self, reference: &niri_config::WorkspaceReference) -> bool {
         let niri_config::WorkspaceReference::Id(id) = reference else {
             return false;
         };
-        self.nuri_scratch_iter()
-            .any(|(_, sp)| sp.ws.id().get() == *id)
+        let scratchpads = self.nuri_scratch_iter().map(|(_, sp)| &sp.ws);
+        let pinned = self.nuri_pinned_iter().map(|(_, ws)| ws);
+        scratchpads.chain(pinned).any(|ws| ws.id().get() == *id)
     }
 
     /// Hook of `Layout::move_to_output()`: moves a window out of a scratchpad (the given one, or
@@ -1954,7 +2020,7 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         let loc = match window {
-            Some(window) => self.nuri_scratch_find_window(window),
+            Some(window) => self.nuri_scratch_loc_of_window(window),
             None => self.nuri_active_monitor_idx().and_then(|mon_idx| {
                 let idx = self.nuri_monitors()[mon_idx].nuri_scratchpads.shown_idx()?;
                 Some(Loc::Monitor(mon_idx, idx))
@@ -2006,7 +2072,7 @@ impl<W: LayoutElement> Layout<W> {
     /// Hook of `Layout::store_unmap_snapshot()`, for a window in the scratchpad at `loc`.
     pub(super) fn nuri_scratch_store_unmap_snapshot(
         &mut self,
-        loc: Loc,
+        loc: OffList,
         renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
         xray: Option<&mut crate::render_helpers::xray::Xray>,
         xray_has_blocked_out_layers: bool,
@@ -2014,13 +2080,16 @@ impl<W: LayoutElement> Layout<W> {
     ) {
         // Where the overlay is drawn (zoom 1), like a workspace's render geometry.
         let xray_pos = match loc {
-            Loc::Monitor(mon_idx, _) => {
+            OffList::Scratchpad(Loc::Monitor(mon_idx, _)) => {
                 let mon = &self.nuri_monitors()[mon_idx];
                 XrayPos::new(mon.nuri_scratch_geo().loc, 1.)
             }
-            Loc::NoOutputs(_) => XrayPos::default(),
+            // A pinned layer is drawn at the output's origin at zoom 1 too.
+            OffList::Scratchpad(Loc::NoOutputs(_)) | OffList::Pinned => XrayPos::default(),
         };
-        let ws = &mut self.nuri_scratch_get_mut(loc).ws;
+        let Some(ws) = self.nuri_scratch_ws_mut(window) else {
+            return;
+        };
         ws.store_unmap_snapshot_if_empty(
             renderer,
             xray,
@@ -2070,12 +2139,14 @@ impl<W: LayoutElement> Layout<W> {
         };
         let list = std::mem::take(&mut mon.nuri_scratchpads.list);
         self.nuri_scratchpads.list.extend(list);
+        self.nuri_pinned_remove_output(output);
     }
 
     /// Hook at the end of `Layout::add_output()` and `remove_output()`: the scratchpads waiting in
     /// the no-outputs list go, hidden, to the primary monitor (after an add_output() it is the
     /// only one, since with outputs the list is empty), or stay there without an output.
     pub(super) fn nuri_scratch_attach_waiting(&mut self) {
+        self.nuri_pinned_attach_waiting();
         let waiting = std::mem::take(&mut self.nuri_scratchpads.list);
         match &mut self.monitor_set {
             MonitorSet::Normal {
@@ -2174,6 +2245,8 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
+        self.nuri_pinned_verify_invariants();
+
         let mut seen = Vec::new();
         for (_, win) in self.windows() {
             assert!(!seen.contains(&win.id()), "a window must be in one place");
@@ -2199,7 +2272,7 @@ impl<W: LayoutElement> Layout<W> {
     /// For tests: the scratchpad a window is in.
     #[cfg(test)]
     pub(super) fn nuri_scratch_name_of_window(&self, window: &W::Id) -> Option<String> {
-        let loc = self.nuri_scratch_find_window(window)?;
+        let loc = self.nuri_scratch_loc_of_window(window)?;
         Some(self.nuri_scratch_get(loc).config.name.clone())
     }
 

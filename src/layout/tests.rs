@@ -19,6 +19,8 @@ mod animations;
 mod fullscreen;
 // nuri(fullscreen-restore)
 mod nuri_fullscreen_restore;
+// nuri(pinned)
+mod nuri_pinned;
 // nuri(scratchpad)
 mod nuri_scratchpad;
 
