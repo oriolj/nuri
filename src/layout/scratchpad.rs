@@ -209,7 +209,8 @@ struct ShowAnim {
     offscreen: OffscreenBuffer,
     /// For `slide_from_top`: the distance that hides the scratchpad above the screen, measured
     /// when the animation started (`Scratchpad::slide_distance()`), so that it does not change
-    /// under the slide when a window inside resizes. A reversed animation keeps it.
+    /// under the slide when a window inside resizes. A reversed animation keeps it. Measured
+    /// again only for a window moved in before anything is on screen (`measure_unseen_slide()`).
     slide_distance: f64,
 }
 
@@ -333,6 +334,22 @@ impl<W: LayoutElement> Scratchpad<W> {
             .map(|(tile, pos, _)| pos.y + tile.tile_size().h)
             .fold(band, f64::max);
         f64::min(lowest, view_height)
+    }
+
+    /// Measures the slide's distance again, for a window that was put in right after the
+    /// scratchpad was shown (`Layout::move_window_to_scratchpad()` shows it first, which is when
+    /// the distance is measured). The window still has the size it had on its workspace, usually
+    /// taller than the band, so it would be on screen at the first frame. Only while nothing of
+    /// the scratchpad is on screen yet (progress 0): one that is on its way keeps its distance
+    /// and turns back from where it is.
+    fn measure_unseen_slide(&mut self) {
+        if self.progress() > 0. {
+            return;
+        }
+        let distance = self.slide_distance();
+        if let Some(show) = &mut self.anim {
+            show.slide_distance = distance;
+        }
     }
 
     /// Whether it is on screen: shown, or still fading or sliding out.
@@ -1075,10 +1092,17 @@ impl<W: LayoutElement> Layout<W> {
     /// moved it here from another monitor), it has no windows and the command is not already on
     /// its way (`spawn_is_pending()`). The caller spawns the command it gets; its window opens
     /// in the scratchpad because the scratchpad is shown.
+    ///
+    /// Never while a window is being dragged: a dragged window is in no workspace until it is
+    /// dropped, so the scratchpad it was taken out of only looks empty (`Scratchpads::refresh()`
+    /// keeps it shown for the same reason), and the drop puts the window back into it.
     pub fn nuri_scratch_toggle(&mut self, name: &str) -> Option<Vec<String>> {
         let (Toggled::Shown, Some(loc)) = self.nuri_scratch_toggle_at(name) else {
             return None;
         };
+        if matches!(self.interactive_move, Some(InteractiveMoveState::Moving(_))) {
+            return None;
+        }
 
         let now = self.clock.now_unadjusted();
         let sp = self.nuri_scratch_get_mut(loc);
@@ -1166,8 +1190,8 @@ impl<W: LayoutElement> Layout<W> {
         } else {
             ActivateWindow::No
         };
-        let ws = &mut self.nuri_scratch_get_mut(loc).ws;
-        ws.add_tile(
+        let sp = self.nuri_scratch_get_mut(loc);
+        sp.ws.add_tile(
             tile,
             WorkspaceAddWindowTarget::Auto,
             activate_window,
@@ -1176,6 +1200,9 @@ impl<W: LayoutElement> Layout<W> {
             is_floating,
             None,
         );
+        if activate {
+            sp.measure_unseen_slide();
+        }
 
         // Without outputs nothing can be shown.
         activate && self.nuri_scratch_get(loc).shown

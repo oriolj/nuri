@@ -535,7 +535,11 @@ Learned building the reduced-height scratchpad (the console), 2026-12-11:
   `ShowAnim` (a window resizing under the slide would otherwise move the whole console), and a
   reversed animation keeps it, so a second toggle turns back from where it is on screen. It
   reads the tiles' current sizes: a window not yet resized after a config or scale change
-  counts with its old size for that one animation.
+  counts with its old size for that one animation. One exception: `move_window_to_scratchpad()`
+  shows the scratchpad before the window is in it (`add_tile()` comes after), so it measures
+  again right after, but only while nothing of the scratchpad is on screen yet (progress 0,
+  `Scratchpad::measure_unseen_slide()`); the window still has its workspace size, usually
+  taller than the band, and would otherwise be on screen at the first frame.
 - **The show progress is the clamped spring, for both styles** (`Animation::clamped_value()`
   and `is_clamped_done()`, as upstream does for a tile's alpha and resize progress and a
   window's open): it stops when it first reaches its target and the animation is dropped then

@@ -3816,3 +3816,82 @@ fn moving_a_shown_empty_scratchpad_to_another_monitor_does_not_spawn() {
     assert_eq!(layout.nuri_scratch_toggle("sp1"), None);
     assert_eq!(shown(&layout), shown_on(2, 1));
 }
+
+#[test]
+fn toggling_while_the_only_window_is_dragged_does_not_spawn() {
+    let config = parse(r#"scratchpad "sp1" { spawn-when-empty "foot"; }"#);
+    let mut layout = Layout::<TestWindow>::new(Clock::with_time(Duration::ZERO), &config);
+    check_ops_on_layout(
+        &mut layout,
+        [Op::AddOutput(1), add(1), add(2), to_scratch(Some(2), 1, false)],
+    );
+    show_sp1(&mut layout);
+    check_ops_on_layout(&mut layout, drag(2, (100., 100.), (900., 400.)));
+    // The dragged window is in no workspace: its scratchpad only looks empty.
+    assert!(layout.nuri_scratch_workspace("sp1").unwrap().windows().next().is_none());
+
+    // Hidden and shown again during the drag: no command, the window comes back with the drop.
+    assert_eq!(layout.nuri_scratch_toggle("sp1"), None);
+    assert_eq!(shown(&layout), []);
+    assert_eq!(layout.nuri_scratch_toggle("sp1"), None);
+    assert_eq!(shown(&layout), shown_on(1, 1));
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::InteractiveMoveEnd { window: 2 },
+            Op::Refresh { is_active: true },
+        ],
+    );
+    assert_eq!(in_scratch(&layout, 2), sp(1));
+
+    // Empty for good: the next show runs the command.
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(2), Op::Refresh { is_active: true }]);
+    assert_eq!(shown(&layout), []);
+    assert!(layout.nuri_scratch_toggle("sp1").is_some());
+    layout.verify_invariants();
+}
+
+#[test]
+fn a_window_moved_into_a_hidden_console_slides_in_from_off_the_screen() {
+    let mut layout = check_ops([
+        Op::AddOutput(1),
+        add(1),
+        add(2),
+        Op::Communicate(1),
+        Op::Communicate(2),
+        Op::CompleteAnimations,
+    ]);
+    reload_with(&mut layout, 1, sliding(0.5, true));
+
+    // Moved in with the focus, the console is shown before the window is in it, and the window
+    // still has the size it had on its workspace, taller than the band.
+    assert_eq!(focus_id(&layout), Some(2));
+    check_ops_on_layout(&mut layout, [to_scratch(None, 1, true)]);
+    assert_eq!(shown(&layout), shown_on(1, 1));
+    let ws = sp_ws(&layout, "sp1");
+    let (tile, pos, _) = ws.tiles_with_render_positions().next().unwrap();
+    let bottom = pos.y + tile.tile_size().h;
+    assert!(360. < bottom && bottom <= 720., "{bottom}");
+    // The slide starts with that window off the screen too.
+    assert_eq!(transform(&layout), slid(-bottom));
+
+    // A window moved into a console that is still on screen (on its way out here) turns it back
+    // from where it is: what is on screen does not jump.
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::Communicate(2),
+            Op::CompleteAnimations,
+            Op::Refresh { is_active: true },
+            Op::ToggleScratchpad(1),
+            advance(30),
+        ],
+    );
+    let at = transform(&layout).offset_y;
+    assert!(-360. < at && at < 0., "{at}");
+    assert_eq!(focus_id(&layout), Some(1));
+    check_ops_on_layout(&mut layout, [to_scratch(None, 1, true)]);
+    assert_eq!(shown(&layout), shown_on(1, 1));
+    assert_eq!(in_scratch(&layout, 1), sp(1));
+    assert_eq!(transform(&layout).offset_y, at);
+}
