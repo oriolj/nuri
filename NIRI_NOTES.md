@@ -840,9 +840,8 @@ Reached through existing `// nuri(scratchpad)` hooks, by broadening the callee o
 
 New lines in upstream files, all marked `// nuri(pinned)` (2026-12-12): `src/layout/mod.rs` 11
 marks, 22 lines (`mod pinned;`, six two-line hooks of stage 1, below, and four of stage 2: the
-focus trio and `add_window`); `src/layout/monitor.rs` 1 mark, 2 lines (the `mod pinned_layer;`; the
-hook in `workspace_switch_gesture_end` is gone since the review of 2026-12-12, the existing
-scratchpad line in `workspace_switch_gesture_begin` calls `nuri_scratch_gesture_begin()` instead); `src/input/mod.rs` 2 (`mod nuri_pinned;` and one `do_action` arm);
+focus trio and `add_window`); `src/layout/monitor.rs` 2 marks, 4 lines (the `mod pinned_layer;`
+and the hook in `workspace_switch_gesture_end`); `src/input/mod.rs` 2 (`mod nuri_pinned;` and one `do_action` arm);
 `niri-config/src/binds.rs` 2 (the two `Action` variants and the IPC conversion);
 `niri-config/src/window_rule.rs` 1 (the `open_pinned` field; plus one line in the snapshot of
 `niri-config/src/lib.rs`); `src/window/mod.rs` 3 (the resolved field, its resolution, and
@@ -1000,9 +999,9 @@ Built 2026-12-12 as approach X of the analysis in the next section.
   from `nuri_split_active(is_active)`.
 - **Cleared by** (hook → fork function): `activate_workspace_with_anim_config` →
   `Scratchpads::hide_for_switch()` (the gesture begin keeps the plain `hide()`: a swipe that
-  settles back keeps the focus, but through `Monitor::nuri_scratch_gesture_begin()`, which
-  first drops a focus that an earlier swipe left on another workspace); every refresh →
-  `Monitor::nuri_pinned_drop_stale_focus()`; `Layout::activate_window*` →
+  settles back keeps the focus); `workspace_switch_gesture_end` →
+  `pinned_drop_stale_focus(new active id)`, new hook (by field and id: the gesture is
+  borrowed there, so no `Monitor` method can be called); `Layout::activate_window*` →
   `nuri_pinned_unfocus_for(window)` in the existing callee; `Layout::add_window` →
   `Monitor::nuri_pinned_window_added(&id, activate)`, new hook after `mon.add_window`, which
   clears if the new window became the active window of the active workspace; `Scratchpads::show()`;
@@ -1031,14 +1030,17 @@ What it taught:
   `Debug`, and its buffers print their color, so
   `format!("{:?}", tile.focus_ring()).contains(&format!("{:?}", Color32F::from(config.active_color)))`
   tells an active ring from an inactive one (`active_rings()` in the layout tests).
-- **A swipe away and back inside one event batch** (no refresh between) revived a stale focus:
-  a refresh-time cleanup alone is not enough for state keyed to "the active workspace". The
-  gesture end had its own hook for it at first; since the review of 2026-12-12 the gesture
-  begin drops the stale focus instead (the fork line that was already there), because the only
-  way back to the old workspace inside one batch is another gesture or
-  `activate_workspace_with_anim_config`, and both are hooked. Between the end and the next
-  refresh the stale id counts for nothing: every reader goes through
-  `Scratchpads::pinned_focused(active id)`.
+- **A swipe away and back inside one event batch** (no refresh between) revived a stale focus
+  until the gesture end got its own hook: a refresh-time cleanup alone is not enough for state
+  keyed to "the active workspace".
+- **That hook cannot move to the gesture begin** (tried in the review of 2026-12-12, to save
+  the upstream line; a test stopped it). The old workspace can be active again inside one
+  batch without another gesture: `Monitor::remove_workspace_by_idx()` makes the previous
+  workspace the active one when the active one leaves (`move-workspace-to-monitor` right after
+  the swipe), with no hook, and the stale id is then no longer stale, so the next refresh
+  keeps it. Test: `a_swipe_away_ends_the_focus_even_if_the_old_workspace_is_active_again_before_a_refresh`.
+  The rule: drop the focus at the write of `active_workspace_idx` that makes it stale, not at
+  the next reader.
 - **Precedence in one place for those who only ask**: `Monitor::nuri_off_list_focus()` (a shown
   scratchpad, then the focused pinned layer) is behind `nuri_focus_workspace_ref()`,
   `nuri_off_list_window()` and `nuri_scratch_underlying_ref()`; `Scratchpads::focus_mut()` is
@@ -1056,7 +1058,7 @@ What it taught:
 
 At every sync, for stage 2: `grep -n 'active_workspace_idx = ' src/layout/monitor.rs src/layout/mod.rs`
 and check that each write is either behind `activate_workspace_with_anim_config`, the gesture
-end (whose stale focus the next gesture begin or refresh drops), or harmless with a stale focus id (cleanup, insertion and removal of workspaces, which
+end, or harmless with a stale focus id (cleanup, insertion and removal of workspaces, which
 keep the same workspace active); and re-read the callers table below for new users of
 `active_workspace()` that act on the workspace and not on the focused window.
 

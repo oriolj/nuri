@@ -1542,6 +1542,50 @@ fn the_focus_enters_the_layer() {
 }
 
 #[test]
+fn a_swipe_away_ends_the_focus_even_if_the_old_workspace_is_active_again_before_a_refresh() {
+    // The focus is keyed to the active workspace's id. A swipe ends on the next workspace, and
+    // in the same batch of events that workspace goes to another monitor, which makes the old
+    // one active again through no hook: the focus must already be gone.
+    let mut layout = focused_pinned();
+    let swipe = |delta: f64, msec: u64| Op::WorkspaceSwitchGestureUpdate {
+        delta,
+        timestamp: Duration::from_millis(msec),
+        is_touchpad: true,
+    };
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::WorkspaceSwitchGestureBegin {
+                output_idx: 1,
+                is_touchpad: true,
+            },
+            swipe(400., 100),
+            swipe(400., 200),
+            Op::WorkspaceSwitchGestureEnd {
+                is_touchpad: Some(true),
+            },
+        ],
+    );
+    assert_eq!(layout.monitors().next().unwrap().active_workspace_idx(), 1);
+    check_ops_on_layout(&mut layout, [Op::MoveWorkspaceToOutput(2)]);
+    let mon = layout.monitors().next().unwrap();
+    assert_eq!(mon.active_workspace_idx(), 0);
+    assert!(!mon.nuri_pinned_focused());
+
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::CompleteAnimations,
+            Op::Refresh { is_active: true },
+            Op::FocusOutput(1),
+            Op::Refresh { is_active: true },
+        ],
+    );
+    assert!(!pinned_focused(&layout));
+    assert_eq!(focus_id(&layout), Some(3));
+}
+
+#[test]
 fn the_focus_leaves_the_layer() {
     type Check = fn(&Layout<TestWindow>);
     let swipe = |delta: f64, msec: u64| Op::WorkspaceSwitchGestureUpdate {

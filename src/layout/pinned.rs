@@ -238,6 +238,18 @@ impl<W: LayoutElement> Scratchpads<W> {
         (is_active, is_focused && !self.is_shown())
     }
 
+    /// Hook of `Monitor::workspace_switch_gesture_end()`, with the id of the workspace that is
+    /// now the active one, and at every refresh: the focus the layer took over a workspace
+    /// that is no longer the active one is gone for good, so that coming back to that
+    /// workspace does not bring it back. The refresh alone is too late: the old workspace can
+    /// be active again before it (another swipe, or the new one moving to another monitor).
+    /// By field and id, because the hook runs while the gesture is borrowed.
+    pub(super) fn pinned_drop_stale_focus(&mut self, active: WorkspaceId) {
+        if !self.pinned_focused(active) {
+            self.pinned.focus = None;
+        }
+    }
+
     /// The pinned layer loses the keyboard focus.
     pub(super) fn pinned_unfocus(&mut self) {
         self.pinned.focus = None;
@@ -254,7 +266,8 @@ impl<W: LayoutElement> Monitor<W> {
     /// out of reach, for the pointer (a drag, focus-follows-mouse) and for the window
     /// switchers (`focus-window-previous`, Alt-Tab).
     pub(super) fn nuri_pinned_uncovered(&self) -> Option<&Workspace<W>> {
-        self.nuri_pinned().filter(|_| !self.nuri_scratchpads.is_shown())
+        self.nuri_pinned()
+            .filter(|_| !self.nuri_scratchpads.is_shown())
     }
 
     /// Whether this monitor's pinned layer has the keyboard focus (of this monitor: the window
@@ -278,7 +291,8 @@ impl<W: LayoutElement> Monitor<W> {
     /// `active_window_visual_rectangle()`. Where a new window opens is
     /// `nuri_active_workspace_ref()`, which never answers the pinned layer.
     pub fn nuri_focus_workspace_ref(&self) -> &Workspace<W> {
-        self.nuri_off_list_focus().unwrap_or(self.active_workspace_ref())
+        self.nuri_off_list_focus()
+            .unwrap_or(self.active_workspace_ref())
     }
 
     /// The workspace off the lists that the focused window is in: a shown scratchpad first,
@@ -308,14 +322,10 @@ impl<W: LayoutElement> Monitor<W> {
         (workspaces, off_list)
     }
 
-    /// At every refresh, and when a workspace switch gesture begins
-    /// (`nuri_scratch_gesture_begin()`): the focus the layer took over a workspace that is no
-    /// longer the active one (a swipe ended on another one) is gone for good, so that coming
-    /// back to that workspace does not bring it back.
+    /// At every refresh: see `Scratchpads::pinned_drop_stale_focus()`.
     pub(super) fn nuri_pinned_drop_stale_focus(&mut self) {
-        if !self.nuri_pinned_focused() {
-            self.nuri_scratchpads.pinned_unfocus();
-        }
+        let active = self.active_workspace_ref().id();
+        self.nuri_scratchpads.pinned_drop_stale_focus(active);
     }
 
     /// Gives the keyboard focus (of this monitor) to the pinned layer, on its focused window.
@@ -603,7 +613,10 @@ impl<W: LayoutElement> Layout<W> {
                 // refresh drops it.
             }
             assert_eq!(ws.view_size(), mon.view_size());
-            assert_eq!(ws.scale().fractional_scale(), mon.scale().fractional_scale());
+            assert_eq!(
+                ws.scale().fractional_scale(),
+                mon.scale().fractional_scale()
+            );
             assert_eq!(ws.scale().integer_scale(), mon.scale().integer_scale());
         }
 
@@ -887,7 +900,10 @@ impl<W: LayoutElement> Layout<W> {
     /// has no tiled window, and on the way out the workspace is first told to focus its
     /// floating windows, so that the switch lands on the tiled ones.
     pub(super) fn nuri_pinned_switch_focus(&mut self) {
-        let Some(mon) = self.active_monitor().filter(|mon| mon.nuri_pinned_focused()) else {
+        let Some(mon) = self
+            .active_monitor()
+            .filter(|mon| mon.nuri_pinned_focused())
+        else {
             return self.nuri_pinned_focus_floating();
         };
         mon.nuri_scratchpads.pinned_unfocus();

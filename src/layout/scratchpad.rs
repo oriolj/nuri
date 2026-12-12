@@ -804,7 +804,15 @@ impl<W: LayoutElement> Workspace<W> {
         // nuri(scratchpad): mirrors Layout::add_window()
         let width = self.resolve_scrolling_width(&window, width);
         let tile = self.make_tile(window);
-        self.add_tile(tile, target, activate, width, is_full_width, is_floating, None);
+        self.add_tile(
+            tile,
+            target,
+            activate,
+            width,
+            is_full_width,
+            is_floating,
+            None,
+        );
     }
 
     /// Sets the band of the working area this workspace uses and resizes it.
@@ -954,15 +962,6 @@ impl<W: LayoutElement> Monitor<W> {
     /// Returns whether it did.
     pub(super) fn nuri_scratch_hide_on_current_workspace(&mut self, idx: usize) -> bool {
         idx == self.active_workspace_idx && self.nuri_scratchpads.hide()
-    }
-
-    /// Hook of `Monitor::workspace_switch_gesture_begin()`: a workspace switch gesture hides the
-    /// shown scratchpad. The pinned layer keeps its focus, since the swipe may settle back;
-    /// only the focus an earlier swipe left behind on another workspace (no refresh came
-    /// since) is dropped, so that this swipe cannot bring it back.
-    pub(super) fn nuri_scratch_gesture_begin(&mut self) {
-        self.nuri_pinned_drop_stale_focus();
-        self.nuri_scratchpads.hide();
     }
 
     /// Moves a scratchpad here, hidden, and returns its index in this monitor's list.
