@@ -2096,7 +2096,7 @@ fn a_window_unpinned_while_a_drag_starts_is_not_pinned_again_by_the_drop() {
 
     // Moved to another monitor it stays pinned, and so does a drag from there.
     let mut layout = pinned_at_40_60();
-    let [begin, ..] = drag(2, 1, (60., 100.), (360., 300.));
+    let [begin, update, refresh, complete] = drag(2, 2, (60., 100.), (360., 300.));
     let to_output = Op::MoveWindowToOutput {
         window_id: Some(2),
         output_id: 2,
@@ -2104,6 +2104,44 @@ fn a_window_unpinned_while_a_drag_starts_is_not_pinned_again_by_the_drop() {
     };
     check_ops_on_layout(&mut layout, [Op::AddOutput(2), begin, to_output]);
     assert_eq!(pinned(&layout), [pinned_on(2, &[2])]);
+    check_ops_on_layout(
+        &mut layout,
+        [
+            update,
+            refresh,
+            complete,
+            Op::InteractiveMoveEnd { window: 2 },
+            Op::CompleteAnimations,
+        ],
+    );
+    assert!(layout.interactive_move.is_none());
+    assert_eq!(pinned(&layout), [pinned_on(2, &[2])]);
+
+    // Closed after the press: gone, and the next drag of another window is not affected.
+    let mut layout = pinned_at_40_60();
+    let [begin, update, ..] = drag(2, 1, (60., 100.), (360., 300.));
+    check_ops_on_layout(&mut layout, [begin, Op::CloseWindow(2), update]);
+    assert!(layout.interactive_move.is_none());
+    assert_eq!(pinned(&layout), []);
+
+    // Another pinned window that closes between the press and the first motion does not
+    // unpin the dragged one.
+    let mut layout = pinned_at_40_60();
+    check_ops_on_layout(&mut layout, [add_floating(3), pin(3), Op::CompleteAnimations]);
+    let [begin, update, refresh, complete] = drag(2, 1, (60., 100.), (360., 300.));
+    check_ops_on_layout(
+        &mut layout,
+        [
+            begin,
+            Op::CloseWindow(3),
+            update,
+            refresh,
+            complete,
+            Op::InteractiveMoveEnd { window: 2 },
+            Op::CompleteAnimations,
+        ],
+    );
+    assert_eq!(pinned(&layout), [pinned_on(1, &[2])]);
 
     // Another pinned window that closes during a drag does not unpin the dragged one.
     let mut layout = pinned_at_40_60();

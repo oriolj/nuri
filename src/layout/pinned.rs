@@ -397,11 +397,12 @@ impl<W: LayoutElement> Layout<W> {
         pinned.window_left();
         // If a drag takes it (`Layout::interactive_move_update()`), its drop pins it again.
         // Recorded here and not when the move begins: until the first pointer motion the
-        // window is still in its layer, and an action can unpin it. Kept if set: the dragged
-        // window is no longer in a layer, so this is another pinned window that closes.
-        let dragged = &mut self.nuri_scratchpads.pinned.dragged;
-        if dragged.is_none() {
-            *dragged = Some(window.clone());
+        // window is still in its layer, and an action can unpin it. Not while a window is
+        // being dragged: that one is in no layer, so this is another pinned window that
+        // closes. One that closes before the drag takes its window is overwritten then, and
+        // any other record is reset when the next move begins.
+        if !matches!(self.interactive_move, Some(InteractiveMoveState::Moving(_))) {
+            self.nuri_scratchpads.pinned.dragged = Some(window.clone());
         }
         Some(removed)
     }
