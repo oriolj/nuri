@@ -4481,7 +4481,8 @@ fn only_the_workspace_with_the_keyboard_focus_draws_as_active() {
     // readable from here.
     let split = |layout: &Layout<TestWindow>, is_active: bool| {
         let mon = layout.monitors().next().unwrap();
-        mon.nuri_scratchpads.split_active(is_active)
+        let (workspaces, off_list) = mon.nuri_split_active(is_active);
+        (workspaces, off_list.scratchpad)
     };
     let mut layout = one_hidden_full_width();
     assert_eq!(split(&layout, true), (true, true));

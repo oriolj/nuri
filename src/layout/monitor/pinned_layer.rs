@@ -144,5 +144,9 @@ impl<W: LayoutElement> Monitor<W> {
         {
             tile.animate_move_from(tile_render_loc - tile_offset);
         }
+
+        // The dropped window is the focused one, as upstream's is (not in the overview).
+        ws.activate_window(&win_id);
+        self.nuri_pinned_take_focus();
     }
 }

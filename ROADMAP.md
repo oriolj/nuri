@@ -11,7 +11,7 @@ which records the scripts that stand in for them today.
 | Tiling layout per workspace | wanted (Oriol, 2026-12-05) | none, re-searched 2026-12-11: discussion [#4595](https://github.com/niri-wm/niri/discussions/4595) asks for other layouts, the answer is no plans; IPC tools such as miri do master-stack from outside |
 | Fullscreen/maximize returns a window to its column | **on `master`** since 2026-12-11 (commit `nuri(fullscreen-restore)`); reviewed (`/oj-review`), 18 unit tests and 200k randomized layout cases pass; works in the test VM (Oriol, after the review fixes too); real hardware not tried yet | issue [#426](https://github.com/niri-wm/niri/issues/426) open; PR [#4384](https://github.com/niri-wm/niri/pull/4384) open, unreviewed (2026-12-11) |
 | Hidden scratchpad workspace | **on `master` since 2026-12-12**, tried by Oriol in the VM ("it works"): named scratchpads with a fade or a slide, the drop-down console (`width`, `height`, `position`, `slide-from-top` passing over the bar), `backdrop-color`, `hide-on-backdrop-click`, `spawn-when-empty`, the `scratchpad-open-close` animation and the `open-in-scratchpad` window rule. Reviewed twice (2026-12-11, 2026-12-12 morning); the review of the last round (slide, bar, second set of options) was still running at the merge; its fixes (the third review round, below) are in the working tree since 2026-12-12, to be committed. User docs: `docs/nuri/scratchpads.md` | the maintainer's own issue [#845](https://github.com/niri-wm/niri/issues/845) "Scratch workspaces" (open, area:layout); PR [#2997](https://github.com/niri-wm/niri/pull/2997) "Hidden workspaces" open, +1418 lines in 20 files, no maintainer review (2026-12-11); PR [#2807](https://github.com/niri-wm/niri/pull/2807) closed unmerged 2025-11-16 (AI-written); discussions [#329](https://github.com/niri-wm/niri/discussions/329), [#2574](https://github.com/niri-wm/niri/discussions/2574) |
-| Pinned floating windows (on every workspace of their monitor) | **stage 1 on `feature/pinned`** since 2026-12-12: `toggle-window-pinned`, a per-monitor pinned layer above the workspaces and under a shown scratchpad; pointer input only, no keyboard focus (stage 2, analysed, not built). Not tried by eye yet. User docs: `docs/nuri/pinned-windows.md` | the maintainer's own issue [#932](https://github.com/niri-wm/niri/issues/932) "Pinned/sticky/show on all workspaces floating windows" (open); PR [#3205](https://github.com/niri-wm/niri/pull/3205) "Add pinned window support" open since 2026-01-05 (read 2026-12-12) |
+| Pinned floating windows (on every workspace of their monitor) | **stage 2 on `feature/pinned`** since 2026-12-12: `toggle-window-pinned`, a per-monitor pinned layer above the workspaces and under a shown scratchpad, with keyboard focus (a pinned window can be the focused window). Not tried by eye yet. User docs: `docs/nuri/pinned-windows.md` | the maintainer's own issue [#932](https://github.com/niri-wm/niri/issues/932) "Pinned/sticky/show on all workspaces floating windows" (open); PR [#3205](https://github.com/niri-wm/niri/pull/3205) "Add pinned window support" open since 2026-01-05 (read 2026-12-12) |
 
 ## Tiling layout per workspace
 
@@ -475,7 +475,7 @@ Not done, known limits:
 
 ## Pinned floating windows
 
-**Stage 1 built 2026-12-12 on `feature/pinned`.** User documentation:
+**Stages 1 and 2 built 2026-12-12 on `feature/pinned`.** User documentation:
 [docs/nuri/pinned-windows.md](docs/nuri/pinned-windows.md); hook map and what it taught:
 [NIRI_NOTES.md § Pinned layer hook map](NIRI_NOTES.md#pinned-layer-hook-map).
 
@@ -532,17 +532,55 @@ Staging:
    focused window is therefore never a pinned one, `toggle-window-pinned` without an id unpins
    the pinned window under the pointer, if there is one (and focuses its monitor), and otherwise
    pins the focused window. The hazard: a pointer resting on a pinned window turns "pin the
-   focused window" into an unpin. It goes away with stage 2.
-3. **Stage 2, keyboard focus** (not built; analysis of 2026-12-12 in
-   [NIRI_NOTES.md](NIRI_NOTES.md#stage-2-analysis-keyboard-focus-for-pinned-windows)): a
-   per-monitor "the pinned layer has the focus" bit. Intended rules: pinning the focused window
-   keeps focus; a click, focus-follows-mouse, Alt-Tab and `focus-window` by id focus a pinned
-   window; a committed workspace switch gives the focus to the destination workspace's window;
-   activating a workspace window, a new window taking focus, showing a scratchpad or the last
-   pinned window leaving clears it; `focus-tiling`, `focus-floating` and
-   `switch-focus-between-floating-and-tiling` are the keyboard's way in and out.
+   focused window" into an unpin. Stage 2 removed it.
+3. **Stage 2, keyboard focus** (commit `nuri(pinned): stage 2, …`; analysis and what was built in
+   [NIRI_NOTES.md](NIRI_NOTES.md#stage-2-analysis-keyboard-focus-for-pinned-windows)): each
+   monitor's layer remembers the workspace over which it took the keyboard focus, and has the
+   focus while that is still the active workspace, no scratchpad is shown and it has a window.
+   While it has it, `Monitor::active_workspace()` and `active_window()` answer with the layer
+   (approach X of the analysis, as for a shown scratchpad), so focused-window actions act on
+   the focused pinned window. In: pinning the focused window, a click, focus-follows-mouse,
+   Alt-Tab, `focus-window` by id, `focus-floating` and
+   `switch-focus-between-floating-and-tiling` from a workspace without floating windows, a
+   dialog of the focused pinned window, a drop. Out: a workspace switch that is carried out
+   (also a swipe that ends on another workspace; one that settles back keeps it), activating a
+   window of a workspace, a new window that takes the focus, a scratchpad shown, the overview
+   opening, the last pinned window leaving, `focus-tiling` and the switch action.
+   `toggle-window-pinned` without an id acts on the focused window only.
 4. Later, if wanted: a window rule (`open-pinned`), pointer-transparent pinned windows (the open
    question in #932), dragging from the overview.
+
+Decisions taken while building stage 2:
+- **`focus-floating` and the switch action reach the layer only from a workspace without floating
+  windows of its own**, as asked; with floating windows on the workspace they keep their upstream
+  meaning and the layer is reached by Alt-Tab, `focus-window`, the mouse or
+  `focus-window-previous`. A cycle (tiling, the workspace's floating windows, the pinned ones)
+  was considered and not built: it changes what an upstream action does on a workspace that has
+  nothing pinned-specific about it. Leaving the layer with the switch action always lands on
+  the tiled windows.
+- **The overview belongs to the workspaces**: opening it takes the focus from the layer, and a
+  click on a pinned window there only raises it (stage 1's behaviour, kept).
+- **Activating a pinned window by id or Alt-Tab while a scratchpad is shown hides the
+  scratchpad**, as activating a window of a workspace does.
+- **One activated window on screen**: while the layer has the focus the workspaces of that
+  monitor are refreshed and drawn as inactive, so neither the window under the pinned one nor
+  the focused windows of the monitor's off-screen workspaces are activated. Upstream keeps the
+  latter activated when a workspace window has the focus; that baseline is unchanged. The shown
+  scratchpad's own behaviour (the window under it stays activated for its client, only the ring
+  goes) was left alone.
+- **The focus is stored as a workspace id, not a bit**: upstream changes the active workspace in
+  places without a hook (a swipe's end, a named workspace going to its own output), and a bit
+  would keep the focus on the layer over a workspace the user never focused it on. A stale id
+  counts for nothing and the next refresh drops it; the swipe's end has a hook so that a second
+  swipe back within the same event batch cannot revive it.
+- A column-only action with a pinned window focused does nothing (the layer has no columns):
+  it never reaches the columns under it. `set-column-width`, `move-column-left/right`,
+  `center-column` and the like act on the pinned window, since upstream gives them a meaning for
+  a floating window.
+- `move-workspace-up/down` with a pinned window focused hands the focus to the workspace:
+  upstream re-activates the workspace it moves, which is a switch as far as the hook can tell.
+- The `nuri_forget_return_to` call on pin was redundant and is gone: the fullscreen-restore
+  record lives on the column of a fullscreen or maximized window, which is never pinned.
 
 Decisions taken while building stage 1:
 - Rule for dialogs: a child of a pinned window that opens floating opens pinned, right above its

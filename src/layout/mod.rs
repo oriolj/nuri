@@ -1083,6 +1083,8 @@ impl<W: LayoutElement> Layout<W> {
                     is_full_width,
                     is_floating,
                 );
+                // nuri(pinned): a new window that takes the focus takes it from a pinned one.
+                mon.nuri_pinned_window_added(&id, activate);
 
                 if activate.map_smart(|| false) {
                     *active_monitor_idx = mon_idx;
@@ -3464,6 +3466,8 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn focus_floating(&mut self) {
+        // nuri(pinned): into the pinned layer from a workspace without floating windows.
+        self.nuri_pinned_focus_floating();
         let Some(workspace) = self.active_workspace_mut() else {
             return;
         };
@@ -3471,6 +3475,8 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn focus_tiling(&mut self) {
+        // nuri(pinned): out of the pinned layer.
+        self.nuri_pinned_focus_tiling();
         let Some(workspace) = self.active_workspace_mut() else {
             return;
         };
@@ -3478,6 +3484,8 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn switch_focus_floating_tiling(&mut self) {
+        // nuri(pinned): into and out of the pinned layer.
+        self.nuri_pinned_switch_focus();
         let Some(workspace) = self.active_workspace_mut() else {
             return;
         };
@@ -5238,8 +5246,9 @@ impl<W: LayoutElement> Layout<W> {
 
                     for (ws_idx, ws) in mon.workspaces.iter_mut().enumerate() {
                         let is_focused = is_active && ws_idx == mon.active_workspace_idx;
-                        // nuri(scratchpad): a shown scratchpad has the focus.
-                        let is_focused = is_focused && !mon.nuri_scratchpads.is_shown();
+                        // nuri(scratchpad): a shown scratchpad has the focus (or a pinned window).
+                        let (is_active, is_focused) =
+                            (mon.nuri_scratchpads).refresh_flags(is_active, is_focused, ws.id());
                         ws.refresh(is_active, is_focused);
 
                         if let Some(is_scrolling) = ongoing_scrolling_dnd {

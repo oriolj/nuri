@@ -57,7 +57,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
 use super::monitor::{Monitor, MonitorAddWindowTarget};
-use super::pinned::Pinned;
+use super::pinned::{OffListActive, Pinned};
 use super::tile::Tile;
 use super::workspace::{Workspace, WorkspaceAddWindowTarget, WorkspaceId};
 use super::{
@@ -240,6 +240,18 @@ pub(super) struct VisibleScratchpad<'a, W: LayoutElement> {
     pub progress: f64,
     /// How it is drawn at this moment.
     pub style: ShowStyle<'a>,
+}
+
+/// The current workspace as `focus-window-previous` sees it (`Layout::nuri_current_workspace()`).
+pub struct CurrentWorkspace<'a, W: LayoutElement> {
+    ws: &'a Workspace<W>,
+    pinned: Option<&'a Workspace<W>>,
+}
+
+impl<W: LayoutElement> CurrentWorkspace<'_, W> {
+    pub fn has_window(&self, window: &W::Id) -> bool {
+        self.ws.has_window(window) || self.pinned.is_some_and(|ws| ws.has_window(window))
+    }
 }
 
 /// Where a window that is in no workspace list is (`Layout::nuri_scratch_find_window()`).
@@ -507,6 +519,8 @@ impl<W: LayoutElement> Scratchpads<W> {
         for (i, sp) in self.list.iter_mut().enumerate() {
             sp.set_shown(i == idx);
         }
+        // The shown scratchpad has the keyboard focus.
+        self.pinned_unfocus();
     }
 
     /// The shown scratchpad, as it is drawn at this moment.
@@ -614,33 +628,26 @@ impl<W: LayoutElement> Scratchpads<W> {
             || pinned.is_some_and(|ws| ws.are_transitions_ongoing())
     }
 
-    /// Hook at the start of `Monitor::update_render_elements()`, given whether the monitor is
-    /// the active one: whether its workspaces draw as active (focus ring and border colors,
-    /// the shadow's color), and whether its shown scratchpad does. Only one of the two: the
-    /// one whose window has the keyboard focus. Otherwise the focused window of the workspace
-    /// under a shown scratchpad would keep its active ring, a second one on screen (plainly
-    /// visible with a light or transparent `backdrop-color`).
-    ///
-    /// Drawing only: which window is activated for its client is `Workspace::refresh()`'s
-    /// business (`Scratchpads::refresh()` and the hook in `Layout::refresh()`).
-    pub(super) fn split_active(&self, is_active: bool) -> (bool, bool) {
-        (is_active && !self.is_shown(), is_active)
-    }
-
     /// Like `Monitor::update_render_elements()`: every scratchpad for windows moving between
-    /// workspaces, only those on screen for the rest. `is_active`: the monitor is the active
-    /// one; only its shown scratchpad draws as active, not one on its way out, whose window
-    /// has lost the focus (see `split_active()`).
-    pub fn update_render_elements(&mut self, is_active: bool, view_size: Size<f64, Logical>) {
+    /// workspaces, only those on screen for the rest. `active.scratchpad`: the monitor is the
+    /// active one; only its shown scratchpad draws as active, not one on its way out, whose
+    /// window has lost the focus (see `Monitor::nuri_split_active()`, which also says whether
+    /// the pinned layer draws as active: with a shown scratchpad the workspaces do not, so a
+    /// light or transparent `backdrop-color` shows a single active ring).
+    pub(super) fn update_render_elements(
+        &mut self,
+        active: OffListActive,
+        view_size: Size<f64, Logical>,
+    ) {
         for sp in &mut self.list {
-            let is_active = is_active && sp.shown;
+            let is_active = active.scratchpad && sp.shown;
             sp.ws
                 .update_render_elements(is_active, RenderLayer::MovingBetweenWorkspaces);
             if sp.is_visible() {
                 sp.ws.update_render_elements(is_active, RenderLayer::Normal);
             }
         }
-        self.pinned.update_render_elements();
+        self.pinned.update_render_elements(active.pinned);
 
         // The backdrop covers the monitor's view, whatever the scratchpads' own sizes. The buffer
         // holds the color at full opacity; its alpha and its fade are the alpha it is rendered
@@ -670,7 +677,14 @@ impl<W: LayoutElement> Scratchpads<W> {
 
     /// Mirrors what `Layout::refresh()` does for a monitor's workspaces. `is_moving`: a window is
     /// being dragged, maybe out of a scratchpad that it will be dropped back into.
-    fn refresh(&mut self, is_active: bool, ongoing_scrolling_dnd: Option<bool>, is_moving: bool) {
+    /// `pinned_active`: the pinned layer has the keyboard focus on the active monitor.
+    fn refresh(
+        &mut self,
+        is_active: bool,
+        pinned_active: bool,
+        ongoing_scrolling_dnd: Option<bool>,
+        is_moving: bool,
+    ) {
         // nuri(scratchpad): mirrors the per-workspace loop of Layout::refresh()
         for sp in &mut self.list {
             if !is_moving {
@@ -698,7 +712,7 @@ impl<W: LayoutElement> Scratchpads<W> {
                 }
             }
         }
-        self.pinned.refresh(ongoing_scrolling_dnd);
+        self.pinned.refresh(pinned_active, ongoing_scrolling_dnd);
     }
 
     /// Moves a scratchpad onto another output (or none), hidden.
@@ -870,7 +884,7 @@ impl<W: LayoutElement> Monitor<W> {
     /// Hook of `Layout::advance_animations()`: a drag-and-drop held still over a window activates
     /// it, and upstream finds that window in `workspaces` and unwraps. A window of a scratchpad
     /// is not there, so it is no hold target (it is already on the shown scratchpad). Neither is
-    /// a pinned window, which is on screen already and does not take the focus.
+    /// a pinned window, which is on screen already.
     pub(super) fn nuri_scratch_dnd_hold_target(
         &self,
         target: Option<DndHoldTarget<W::Id>>,
@@ -982,7 +996,9 @@ impl<W: LayoutElement> Monitor<W> {
         activate: ActivateWindow,
     ) -> bool {
         let Some(sp_idx) = self.nuri_scratchpads.position(window) else {
-            // A pinned window, by id: unpinned and moved.
+            // A pinned window, by id or the focused one: unpinned and moved.
+            let focused = self.nuri_pinned_focused_window().map(|win| win.id().clone());
+            let window = window.or(focused.as_ref());
             return window.is_some_and(|win| self.nuri_pinned_move_to_workspace(win, idx, activate));
         };
 
@@ -1012,7 +1028,9 @@ impl<W: LayoutElement> Monitor<W> {
         idx: usize,
         activate: bool,
     ) -> bool {
-        let Some(ws) = self.nuri_scratchpads.shown_mut() else {
+        // The focused pinned window is floating: upstream moves the window then, not a column.
+        let active = self.workspaces[self.active_workspace_idx].id();
+        let Some(ws) = self.nuri_scratchpads.focus_mut(active) else {
             return false;
         };
 
@@ -1610,7 +1628,7 @@ impl<W: LayoutElement> Layout<W> {
         }
         let ws = match loc {
             OffList::Scratchpad(loc) => &mut self.nuri_scratch_get_mut(loc).ws,
-            OffList::Pinned => self.nuri_pinned_ws_mut(window)?,
+            OffList::Pinned => return self.nuri_pinned_remove_window(window, transaction),
         };
         Some(ws.remove_tile(window, transaction))
     }
@@ -1797,14 +1815,24 @@ impl<W: LayoutElement> Layout<W> {
         (self.workspaces().chain(shown)).chain(self.nuri_pinned_workspaces())
     }
 
-    /// The workspace that is active for windows: the shown scratchpad of the active monitor, or
-    /// its active workspace. Unlike `Layout::active_workspace()`, which stays the normal workspace
+    /// The workspace that is active for windows: the shown scratchpad of the active monitor, its
+    /// pinned layer when that has the keyboard focus, or its active workspace. Unlike `Layout::active_workspace()`, which stays the normal workspace
     /// under a shown scratchpad (IPC and accessibility report that one as focused and look its
     /// id up in the workspace list). For callers outside the layout that mean "the workspace the
-    /// focused window is in": `focus-window-previous` with the workspace scope and
-    /// `set-dynamic-cast-window` (`src/input/mod.rs`).
+    /// focused window is in": `set-dynamic-cast-window` (`src/input/mod.rs`).
     pub fn nuri_active_workspace(&self) -> Option<&Workspace<W>> {
-        Some(self.active_monitor_ref()?.nuri_active_workspace_ref())
+        Some(self.active_monitor_ref()?.nuri_focus_workspace_ref())
+    }
+
+    /// The windows that count as on the current workspace for `focus-window-previous` with the
+    /// workspace scope (`src/input/mod.rs`): those of the shown scratchpad, or else those of
+    /// the active workspace and the monitor's pinned windows, which are on every workspace.
+    pub fn nuri_current_workspace(&self) -> Option<CurrentWorkspace<'_, W>> {
+        let mon = self.active_monitor_ref()?;
+        Some(CurrentWorkspace {
+            ws: mon.nuri_active_workspace_ref(),
+            pinned: mon.nuri_pinned().filter(|_| !mon.nuri_scratchpads.is_shown()),
+        })
     }
 
     /// Whether a scratchpad is shown on `output`.
@@ -1955,22 +1983,29 @@ impl<W: LayoutElement> Layout<W> {
             .popup_target_rect(window, overflow)
     }
 
-    /// Hook of `Layout::should_trigger_focus_follows_mouse_on()`: only on a shown scratchpad,
-    /// and never on a pinned window, which does not take the focus (upstream looks the window
-    /// up in the workspace lists and unwraps).
+    /// Hook of `Layout::should_trigger_focus_follows_mouse_on()`: only on a shown scratchpad;
+    /// on a pinned window whenever no scratchpad is shown over it, since it is on every
+    /// workspace, the one a switch is animating to included (upstream looks the window up in
+    /// the workspace lists and unwraps).
     pub(super) fn nuri_scratch_window_is_shown(&self, window: &W::Id) -> Option<bool> {
         let Some(loc) = self.nuri_scratch_loc_of_window(window) else {
-            return self.nuri_pinned_has_window(window).then_some(false);
+            let (mon, _) = (self.nuri_pinned_iter()).find(|(_, ws)| ws.has_window(window))?;
+            return Some(mon.is_some_and(|mon| !mon.nuri_scratchpads.is_shown()));
         };
         Some(self.nuri_scratch_get(loc).shown)
     }
 
     /// Hook of `Layout::activate_window()` and `activate_window_without_raising()`: activating a
     /// window of a hidden scratchpad shows the scratchpad on its monitor. Activating a pinned
-    /// window only raises it.
+    /// window gives its layer the keyboard focus, and activating a window of a workspace takes
+    /// it from the layer.
     pub(super) fn nuri_scratch_activate_window(&mut self, window: &W::Id, raise: bool) -> bool {
         let Some(loc) = self.nuri_scratch_loc_of_window(window) else {
-            return self.nuri_pinned_activate_window(window, raise);
+            if self.nuri_pinned_activate_window(window, raise) {
+                return true;
+            }
+            self.nuri_pinned_unfocus_for(window);
+            return false;
         };
 
         let ws = &mut self.nuri_scratch_get_mut(loc).ws;
@@ -2029,22 +2064,31 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     /// Hook of the Alt-Tab list (`src/ui/mru.rs`): every scratchpad window with its output and
-    /// whether its scratchpad is shown.
+    /// whether its scratchpad is shown, then every pinned window with its output and whether it
+    /// counts as on the current workspace there (it is on all of them, unless a scratchpad is
+    /// shown, which is then the current workspace).
     pub fn nuri_scratch_windows_for_mru(
         &self,
     ) -> impl Iterator<Item = (Option<&Output>, bool, &W)> + '_ {
-        self.nuri_scratch_iter().flat_map(|(mon, sp)| {
+        let scratchpads = self.nuri_scratch_iter().flat_map(|(mon, sp)| {
             let output = mon.map(|mon| &mon.output);
             sp.ws.windows().map(move |win| (output, sp.shown, win))
-        })
+        });
+        let pinned = self.nuri_pinned_iter().flat_map(|(mon, ws)| {
+            let output = mon.map(|mon| &mon.output);
+            let is_current = mon.is_some_and(|mon| !mon.nuri_scratchpads.is_shown());
+            ws.windows().map(move |win| (output, is_current, win))
+        });
+        scratchpads.chain(pinned)
     }
 
     /// Hook of `Layout::set_workspace_name()` and `unset_workspace_name()`: they name the active
-    /// workspace through `active_workspace_mut()`, which is the shown scratchpad; with one shown,
-    /// this is a reference to the normal workspace underneath instead.
+    /// workspace through `active_workspace_mut()`, which is the shown scratchpad or the pinned
+    /// layer that has the keyboard focus; then this is a reference to the normal workspace
+    /// underneath instead.
     pub(super) fn nuri_scratch_underlying_ref(&self) -> Option<niri_config::WorkspaceReference> {
         let mon = self.active_monitor_ref()?;
-        if !mon.nuri_scratchpads.is_shown() {
+        if !mon.nuri_scratchpads.is_shown() && !mon.nuri_pinned_focused() {
             return None;
         }
         let id = mon.workspaces[mon.active_workspace_idx].id();
@@ -2078,7 +2122,10 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        if let Some(window) = window {
+        let focused_pinned = (self.active_monitor_ref())
+            .and_then(|mon| mon.nuri_pinned_focused_window())
+            .map(|win| win.id().clone());
+        if let Some(window) = window.or(focused_pinned.as_ref()) {
             if self.nuri_pinned_move_to_output(window, output, target_ws_idx, activate) {
                 return true;
             }
@@ -2175,14 +2222,20 @@ impl<W: LayoutElement> Layout<W> {
             } => {
                 for (idx, mon) in monitors.iter_mut().enumerate() {
                     let is_active = self.is_active && idx == *active_monitor_idx && !is_moving;
-                    mon.nuri_scratchpads
-                        .refresh(is_active, ongoing_scrolling_dnd, is_moving);
+                    mon.nuri_pinned_drop_stale_focus();
+                    let pinned_active = is_active && mon.nuri_pinned_focused();
+                    mon.nuri_scratchpads.refresh(
+                        is_active,
+                        pinned_active,
+                        ongoing_scrolling_dnd,
+                        is_moving,
+                    );
                 }
             }
             MonitorSet::NoOutputs { .. } => (),
         }
         self.nuri_scratchpads
-            .refresh(false, ongoing_scrolling_dnd, is_moving);
+            .refresh(false, false, ongoing_scrolling_dnd, is_moving);
     }
 
     /// Hook of `Layout::set_monitors_overview_state()`: opening the overview hides scratchpads,
@@ -2193,6 +2246,8 @@ impl<W: LayoutElement> Layout<W> {
         }
         for mon in self.monitors_mut() {
             mon.nuri_scratchpads.hide_instantly();
+            // The overview belongs to the workspaces.
+            mon.nuri_scratchpads.pinned_unfocus();
         }
     }
 

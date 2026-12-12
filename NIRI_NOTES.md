@@ -799,7 +799,7 @@ height is a hook where upstream computes the working area, the layout override r
 
 ## Pinned layer hook map
 
-nuri(pinned), stage 1 (2026-12-12): one floating-only `Workspace` per monitor that is drawn above
+nuri(pinned), stages 1 and 2 (2026-12-12): one floating-only `Workspace` per monitor that is drawn above
 the workspaces at zoom 1 (`src/layout/pinned.rs`, drawing and hit-testing in
 `src/layout/monitor/pinned_layer.rs`, the action in `src/input/nuri_pinned.rs`; tests in
 `src/layout/tests/nuri_pinned.rs` and `src/tests/nuri_pinned.rs`). It is created at the first pin
@@ -823,8 +823,9 @@ Reached through existing `// nuri(scratchpad)` hooks, by broadening the callee o
 | `Layout::nuri_scratch_find_window` (now returns `OffList::{Scratchpad(loc), Pinned}`), `nuri_scratch_ws` / `_ws_mut` | `remove_window`, `update_window`, unmap snapshots, close animations, interactive resize, `popup_target_rect`, `scroll_amount_to_activate` |
 | `nuri_scratch_find_wl_surface`, `nuri_scratch_with_windows`, `nuri_scratch_windows`, `nuri_scratch_windows_for_output` | `find_window_and_output`, IPC (`workspace_id: None`, with a position, unlike a scratchpad's window), frame callbacks, the primary scanout output, the IPC resync when a window enters off-list storage |
 | `nuri_scratch_is_ref` | a pinned layer's workspace id is never a workspace reference |
-| `nuri_scratch_window_is_shown` | `should_trigger_focus_follows_mouse_on` answers `false` for a pinned window (upstream unwraps its lookup) |
-| `nuri_scratch_activate_window` | activating a pinned window raises it inside the layer and nothing else (upstream's loop over `mon.workspaces` would not find it and return `false`, fine, but a hidden-scratchpad lookup came first) |
+| `nuri_scratch_window_is_shown` | `should_trigger_focus_follows_mouse_on` answers for a pinned window: yes unless a scratchpad is shown over it (upstream unwraps its lookup) |
+| `nuri_scratch_activate_window` | activating a pinned window gives it the keyboard focus (stage 2; in the overview it is only raised); activating a window of a workspace takes the focus from the layer of its monitor |
+| `Scratchpads::focus_mut()` (was `shown_mut()`), `hide_for_switch()` (was `hide()`), `Monitor::nuri_focus_workspace_ref()`, `nuri_split_active()`, `Layout::nuri_current_workspace()`, `nuri_scratch_underlying_ref`, `nuri_scratch_windows_for_mru`, `nuri_scratch_hide_for_overview` | stage 2: the focus routing, see below |
 | `nuri_scratch_dnd_hold_target` | the 750 ms drag-and-drop hold has no pinned target (upstream unwraps the lookup in `mon.workspaces`) |
 | `nuri_scratch_resolve_target`, `nuri_scratch_add_window`, `nuri_scratch_configure_ws` | a child of a pinned window (`AddWindowTarget::NextTo` a pinned parent makes upstream unwrap otherwise); configure and map use the same test |
 | `nuri_scratch_interactive_move_begin`, `nuri_scratch_tile_render_pos`, `nuri_scratch_interactive_move_end` | a drag of a pinned window, the `Starting` move in `refresh`, the drop back into a pinned layer |
@@ -833,9 +834,10 @@ Reached through existing `// nuri(scratchpad)` hooks, by broadening the callee o
 | `nuri_scratch_remove_output`, `nuri_scratch_attach_waiting`, `nuri_scratch_verify_invariants` | output removal (merge into the primary monitor's layer), the wait without outputs, the invariants |
 | `Monitor::nuri_render_scratchpads`, `nuri_scratch_window_under`, `nuri_scratch_resize_edges_under` (`scratchpad_overlay.rs`) | drawing right after the scratchpads and their dim; hit-testing when no scratchpad is shown |
 
-New lines in upstream files, all marked `// nuri(pinned)` (2026-12-12): `src/layout/mod.rs` 7
-marks, 14 lines (`mod pinned;` and six two-line hooks, below); `src/layout/monitor.rs` 1 (the
-`mod pinned_layer;`); `src/input/mod.rs` 2 (`mod nuri_pinned;` and one `do_action` arm);
+New lines in upstream files, all marked `// nuri(pinned)` (2026-12-12): `src/layout/mod.rs` 11
+marks, 22 lines (`mod pinned;`, six two-line hooks of stage 1, below, and four of stage 2: the
+focus trio and `add_window`); `src/layout/monitor.rs` 2 marks, 3 lines (the `mod pinned_layer;`
+and the hook in `workspace_switch_gesture_end`); `src/input/mod.rs` 2 (`mod nuri_pinned;` and one `do_action` arm);
 `niri-config/src/binds.rs` 2 (the two `Action` variants and the IPC conversion);
 `niri-ipc/src/lib.rs` 1 (`Action::ToggleWindowPinned`, additive); `src/layout/tests.rs` 5 (the
 module, the `Op`, its `apply` arm, the two `every_op` entries); `src/tests/mod.rs` 1.
@@ -852,7 +854,7 @@ table in § Mirrored upstream code:
 
 | Fork function | Copies (upstream) |
 |---|---|
-| `Pinned::refresh` (`src/layout/pinned.rs`) | the per-workspace loop of `Layout::refresh`, always with `is_active` and `is_focused` false |
+| `Pinned::refresh` (`src/layout/pinned.rs`) | the per-workspace loop of `Layout::refresh`, with `is_active` and `is_focused` true only while the layer has the keyboard focus on the active monitor |
 | `Monitor::nuri_render_pinned` (`pinned_layer.rs`) | the two floating passes of `Monitor::render_workspaces` (`render_floating` for `MovingBetweenWorkspaces` and `Normal`), at zoom 1 without a crop |
 | `Monitor::nuri_pinned_drop` (`pinned_layer.rs`) | the floating branch of the drop in `Layout::interactive_move_end` |
 | `Layout::nuri_pinned_add_window` (`src/layout/pinned.rs`) | `Layout::add_window` for a floating window next to its parent (`resolve_scrolling_width`, `make_tile`, `add_tile`) |
@@ -904,11 +906,10 @@ What it taught:
   asserted per workspace or against that baseline, never as "none anywhere".
 - **`Layout::focus()` cannot return a window the layout is not routed to**: it is
   `Monitor::active_window()`, the active window of the active workspace (or shown scratchpad).
-  That is why stage 1 has no keyboard focus for pinned windows, and why `toggle-window-pinned`
-  without an id looks under the pointer first (`src/input/nuri_pinned.rs`).
+  That is why stage 1 had no keyboard focus for pinned windows; stage 2 routes it (below).
 - **Test windows have no input region**, so `Layout::window_under()` in the layout tests always
   returns `HitType::Activate`; the difference between input and activate hits needs a client
-  test (`a_pinned_window_takes_the_pointer_and_not_the_keyboard`). `TestWindow::is_wl_surface()`
+  test (`a_pinned_window_takes_the_pointer_and_the_keyboard`). `TestWindow::is_wl_surface()`
   is always false, so `find_window_and_output` for a pinned window is covered by the client
   tests only.
 - **A drag puts the tile where it is drawn**: `tile_render_location()` includes the tile's
@@ -921,9 +922,72 @@ window to fullscreen by id (`grep -n 'workspaces_mut()' src/layout/mod.rs` and r
 ones), and that `Monitor::render_workspaces()` still draws floating windows with
 `render_floating` in two passes.
 
+### Stage 2 as built: the focus routing
+
+Built 2026-12-12 as approach X of the analysis in the next section.
+
+- **State**: `Pinned::focus: Option<WorkspaceId>`, the workspace over which the layer took the
+  keyboard focus. The predicate is `Scratchpads::pinned_focused(active_workspace_id)`: no
+  scratchpad shown, the stored id is the monitor's active workspace, the layer has a window.
+  An id and not a bit, because upstream changes `active_workspace_idx` in places without a hook
+  (the randomized test found one within 900 cases: a named workspace that goes to its own
+  output when that connects, `AddNamedWorkspace` then `AddOutput`); a stale id counts for
+  nothing and `nuri_scratch_refresh` drops it.
+- **Routing** (existing nuri lines in `src/layout/monitor.rs`, one identifier changed each):
+  `Monitor::active_workspace()` → `nuri_scratchpads.focus_mut(active id)` (the shown scratchpad,
+  else the focused layer); `active_window()` and `active_window_visual_rectangle()` →
+  `nuri_focus_workspace_ref()`. `nuri_active_workspace_ref()` is unchanged and means "where a
+  new window opens" (the five configure sites in `src/handlers/xdg_shell.rs`).
+- **One active window**: the `Layout::refresh` hook is now
+  `let (is_active, is_focused) = (mon.nuri_scratchpads).refresh_flags(is_active, is_focused, ws.id());`
+  (false for every workspace of a monitor whose layer has the focus), and
+  `Monitor::update_render_elements` gets `(workspaces, OffListActive { scratchpad, pinned })`
+  from `nuri_split_active(is_active)`.
+- **Cleared by** (hook → fork function): `activate_workspace_with_anim_config` →
+  `Scratchpads::hide_for_switch()` (the gesture begin keeps the plain `hide()`: a swipe that
+  settles back keeps the focus); `workspace_switch_gesture_end` →
+  `pinned_drop_stale_focus(new active id)`, new hook; `Layout::activate_window*` →
+  `nuri_pinned_unfocus_for(window)` in the existing callee; `Layout::add_window` →
+  `Monitor::nuri_pinned_window_added(&id, activate)`, new hook after `mon.add_window`, which
+  clears if the new window became the active window of the active workspace; `Scratchpads::show()`;
+  `nuri_scratch_hide_for_overview`; `Pinned::window_left()` when the layer empties;
+  `focus_tiling` and `switch_focus_floating_tiling`, new hooks.
+- **Set by**: `Layout::nuri_pinned_pin` (if the window was `Layout::focus()` of its monitor),
+  `nuri_pinned_activate_window`, `Monitor::nuri_pinned_drop`, `nuri_pinned_move_to_output` with
+  activation,
+  `focus_floating` / `switch_focus_floating_tiling` (new hooks). All through
+  `Monitor::nuri_pinned_take_focus()`, which refuses in the overview and with an empty layer. (The
+  dialog of a focused pinned window needs no call: it becomes the active window of a layer that
+  already has the focus.)
+
+What it taught:
+
+- **A redirect of `active_workspace()` is not enough to stay out of the columns under it**: the
+  focus trio (`focus_floating`, `focus_tiling`, `switch_focus_floating_tiling`) is a no-op on a
+  floating-only workspace, so without a hook the keyboard could neither enter nor leave.
+- **`Layout::move_workspace_up/down` re-activates the workspace it moves** through
+  `activate_workspace`, so the hook there cannot tell it from a switch: the focus leaves the
+  layer (a known limit, tested as such).
+- **Workspaces that are off screen are not re-rendered**, so the ring state of their tiles is
+  stale; a ring assertion can only look at the active workspace, the shown scratchpad and the
+  pinned layer.
+- **The ring state is observable without a renderer or an upstream change**: `FocusRing` derives
+  `Debug`, and its buffers print their color, so
+  `format!("{:?}", tile.focus_ring()).contains(&format!("{:?}", Color32F::from(config.active_color)))`
+  tells an active ring from an inactive one (`active_rings()` in the layout tests).
+- **A swipe away and back inside one event batch** (no refresh between) revived a stale focus
+  until the gesture end got its own hook: a refresh-time cleanup alone is not enough for state
+  keyed to "the active workspace".
+
+At every sync, for stage 2: `grep -n 'active_workspace_idx = ' src/layout/monitor.rs src/layout/mod.rs`
+and check that each write is either behind `activate_workspace_with_anim_config`, the gesture
+end, or harmless with a stale focus id (cleanup, insertion and removal of workspaces, which
+keep the same workspace active); and re-read the callers table below for new users of
+`active_workspace()` that act on the workspace and not on the focused window.
+
 ### Stage 2 analysis: keyboard focus for pinned windows
 
-Not built. The question (2026-12-12): with a per-monitor "the pinned layer has the keyboard" bit,
+The analysis that preceded the build. The question (2026-12-12): with a per-monitor "the pinned layer has the keyboard" bit,
 either (X) redirect `Monitor::active_workspace()` and `Monitor::active_window()` to the pinned
 workspace while the bit is set, or (Y) never redirect and send each focused-window action to the
 pinned window explicitly.

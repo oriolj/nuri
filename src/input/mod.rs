@@ -1301,7 +1301,7 @@ impl State {
                         MruScope::Output => mon.map(|mon| mon.output()) == layout.active_output(),
                         MruScope::Workspace => layout
                             // nuri(scratchpad): a shown scratchpad is the current workspace.
-                            .nuri_active_workspace()
+                            .nuri_current_workspace()
                             .is_some_and(|ws| ws.has_window(&win.window)),
                     })
                     .filter(|(_, win)| {

@@ -401,8 +401,8 @@ impl<W: LayoutElement> Monitor<W> {
     }
 
     pub fn active_workspace(&mut self) -> &mut Workspace<W> {
-        // nuri(scratchpad): a shown scratchpad is the active workspace.
-        if let Some(ws) = self.nuri_scratchpads.shown_mut() {
+        // nuri(scratchpad): a shown scratchpad is the active workspace (or a focused pinned one).
+        if let Some(ws) = self.nuri_scratchpads.focus_mut(self.active_workspace_ref().id()) {
             return ws;
         }
         &mut self.workspaces[self.active_workspace_idx]
@@ -478,7 +478,7 @@ impl<W: LayoutElement> Monitor<W> {
         config: Option<niri_config::Animation>,
     ) {
         // nuri(scratchpad): any workspace switch hides the shown scratchpad.
-        self.nuri_scratchpads.hide();
+        self.nuri_scratchpads.hide_for_switch();
         // FIXME: also compute and use current velocity.
         let current_idx = self.workspace_render_idx();
 
@@ -1070,7 +1070,7 @@ impl<W: LayoutElement> Monitor<W> {
 
     pub fn active_window(&self) -> Option<&W> {
         // nuri(scratchpad): a shown scratchpad is the active workspace.
-        self.nuri_active_workspace_ref().active_window()
+        self.nuri_focus_workspace_ref().active_window()
     }
 
     pub fn advance_animations(&mut self) {
@@ -1140,7 +1140,7 @@ impl<W: LayoutElement> Monitor<W> {
 
     pub fn update_render_elements(&mut self, is_active: bool) {
         // nuri(scratchpad): under a shown scratchpad the workspaces do not draw as active.
-        let (is_active, nuri_is_active) = self.nuri_scratchpads.split_active(is_active);
+        let (is_active, nuri_is_active) = self.nuri_split_active(is_active);
         let mut insert_hint_ws_geo = None;
         let insert_hint_ws_id = self
             .insert_hint
@@ -1420,7 +1420,7 @@ impl<W: LayoutElement> Monitor<W> {
         }
 
         // nuri(scratchpad): the focused window of a shown scratchpad.
-        self.nuri_active_workspace_ref()
+        self.nuri_focus_workspace_ref()
             .active_window_visual_rectangle()
     }
 
@@ -2167,6 +2167,8 @@ impl<W: LayoutElement> Monitor<W> {
         }
 
         self.active_workspace_idx = new_idx;
+        // nuri(pinned): a swipe that ends on another workspace takes the focus from the layer.
+        self.nuri_scratchpads.pinned_drop_stale_focus(self.workspaces[new_idx].id());
         self.workspace_switch = Some(WorkspaceSwitch::Animation(Animation::new(
             self.clock.clone(),
             gesture.current_idx,
