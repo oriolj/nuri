@@ -11,6 +11,7 @@ which records the scripts that stand in for them today.
 | Tiling layout per workspace | wanted (Oriol, 2026-12-05) | none, re-searched 2026-12-11: discussion [#4595](https://github.com/niri-wm/niri/discussions/4595) asks for other layouts, the answer is no plans; IPC tools such as miri do master-stack from outside |
 | Fullscreen/maximize returns a window to its column | **on `master`** since 2026-12-11 (commit `nuri(fullscreen-restore)`); reviewed (`/oj-review`), 18 unit tests and 200k randomized layout cases pass; works in the test VM (Oriol, after the review fixes too); real hardware not tried yet | issue [#426](https://github.com/niri-wm/niri/issues/426) open; PR [#4384](https://github.com/niri-wm/niri/pull/4384) open, unreviewed (2026-12-11) |
 | Hidden scratchpad workspace | **on `master` since 2026-12-12**, tried by Oriol in the VM ("it works"): named scratchpads with a fade or a slide, the drop-down console (`width`, `height`, `position`, `slide-from-top` passing over the bar), `backdrop-color`, `hide-on-backdrop-click`, `spawn-when-empty`, the `scratchpad-open-close` animation and the `open-in-scratchpad` window rule. Reviewed twice (2026-12-11, 2026-12-12 morning); the review of the last round (slide, bar, second set of options) was still running at the merge; its fixes (the third review round, below) are in the working tree since 2026-12-12, to be committed. User docs: `docs/nuri/scratchpads.md` | the maintainer's own issue [#845](https://github.com/niri-wm/niri/issues/845) "Scratch workspaces" (open, area:layout); PR [#2997](https://github.com/niri-wm/niri/pull/2997) "Hidden workspaces" open, +1418 lines in 20 files, no maintainer review (2026-12-11); PR [#2807](https://github.com/niri-wm/niri/pull/2807) closed unmerged 2025-11-16 (AI-written); discussions [#329](https://github.com/niri-wm/niri/discussions/329), [#2574](https://github.com/niri-wm/niri/discussions/2574) |
+| Pinned floating windows (on every workspace of their monitor) | **stage 1 on `feature/pinned`** since 2026-12-12: `toggle-window-pinned`, a per-monitor pinned layer above the workspaces and under a shown scratchpad; pointer input only, no keyboard focus (stage 2, analysed, not built). Not tried by eye yet. User docs: `docs/nuri/pinned-windows.md` | the maintainer's own issue [#932](https://github.com/niri-wm/niri/issues/932) "Pinned/sticky/show on all workspaces floating windows" (open); PR [#3205](https://github.com/niri-wm/niri/pull/3205) "Add pinned window support" open since 2026-01-05 (read 2026-12-12) |
 
 ## Tiling layout per workspace
 
@@ -471,3 +472,102 @@ Not done, known limits:
   open;
 - the show zoom no longer follows a spring's overshoot past the end (it stays at 1, since the
   faded image is cropped to the output).
+
+## Pinned floating windows
+
+**Stage 1 built 2026-12-12 on `feature/pinned`.** User documentation:
+[docs/nuri/pinned-windows.md](docs/nuri/pinned-windows.md); hook map and what it taught:
+[NIRI_NOTES.md § Pinned layer hook map](NIRI_NOTES.md#pinned-layer-hook-map).
+
+What it is for: a floating window that stays visible on every workspace of its monitor
+(picture-in-picture, a call, a notes window, a webcam placeholder), above a fullscreen window.
+
+Prior art and what upstream intends:
+- niri issue [#932](https://github.com/niri-wm/niri/issues/932) (the maintainer's own, open): the
+  intended shape is an extra per-monitor floating space drawn above all workspaces, above
+  fullscreen windows, that keeps its position in the overview. In 2026-06/07 the maintainer
+  collected use cases there and raised the open question of pointer-transparent pinned windows
+  over a fullscreen game (a toggle bind was his suggestion); nothing is decided.
+- PR [#3205](https://github.com/niri-wm/niri/pull/3205) "Add pinned window support", open since
+  2026-01-05, not merged.
+- **At a sync**: if upstream merges pinned windows (#3205 or another), drop the
+  `nuri(pinned)` commits. Our action is called `toggle-window-pinned` and the IPC action
+  `ToggleWindowPinned { id }`; if upstream picks other names, Oriol's bind in the nuri config
+  changes with the drop. Our design matches the maintainer's intent, so the behaviour should
+  carry over; compare the focus rules and the overview behaviour.
+
+Design (three independent designs converged on it, 2026-12-12):
+- **One dedicated floating-only `Workspace` per monitor**, created at the first pin and kept
+  (empty) until its monitor goes, plus one on `Layout` for the time without outputs. It is drawn
+  at the output's origin at zoom 1 right above the workspaces and under the scratchpads' dim.
+- It is stored next to the scratchpads (`Scratchpads::pinned`) but **is not a scratchpad**: not
+  in `Scratchpads.list`, no `shown` state, no name, no layout config. Holding it there is what
+  lets the scratchpad's existing hooks (lookups by window, per-frame work, output changes, IPC
+  list) reach it by broadening the fork-side callees, with no new line in upstream files for any
+  of that plumbing.
+- **Why not move the window on every workspace switch** (what scripts do today, and Hyprland's
+  pin in effect): the window would slide with the workspaces during the switch animation and the
+  touchpad gesture, it would have to jump between workspaces mid-gesture, it would fill the empty
+  last workspace (so the workspace strip would grow at every switch down), it would send an IPC
+  event per switch, and it cannot be above a fullscreen window, which lives in the same
+  workspace.
+- **Why not an entry in the scratchpad list**: a scratchpad is modal (it owns the whole output,
+  dims what is behind, takes the keyboard, hides on a workspace switch, a click outside or the
+  overview) and is a full workspace with columns. A pinned layer is the opposite on each count:
+  always shown, never modal, only an actual hit on a window counts, floating windows only. Sharing
+  the `shown` state machine would have meant an exception in each of its transitions.
+- Invariants (`Layout::nuri_pinned_verify_invariants()`, run by every layout test): no scrolling
+  column, no name, no layout config, default dim band, in no workspace list, every window in
+  normal sizing mode, output/view size/working area/scale/options equal to the monitor's; with
+  outputs the `Layout` holder is empty.
+
+Staging:
+1. **Plumbing** (commit `nuri(pinned): plumbing, …`): the layer exists per monitor and every
+   lookup and per-frame hook reaches it; nothing can enter it.
+2. **Stage 1** (commit `nuri(pinned): stage 1, …`): the action, stacking, hit-testing, drags,
+   moves between monitors, output removal, dialogs, IPC. **A pinned window takes pointer, touch
+   and tablet input but never the keyboard focus**: the layer is always refreshed and drawn as an
+   inactive workspace, so there is never a second active ring or a second Activated client, and
+   every action without a window id keeps acting on the real active workspace. Because the
+   focused window is therefore never a pinned one, `toggle-window-pinned` without an id unpins
+   the pinned window under the pointer, if there is one (and focuses its monitor), and otherwise
+   pins the focused window. The hazard: a pointer resting on a pinned window turns "pin the
+   focused window" into an unpin. It goes away with stage 2.
+3. **Stage 2, keyboard focus** (not built; analysis of 2026-12-12 in
+   [NIRI_NOTES.md](NIRI_NOTES.md#stage-2-analysis-keyboard-focus-for-pinned-windows)): a
+   per-monitor "the pinned layer has the focus" bit. Intended rules: pinning the focused window
+   keeps focus; a click, focus-follows-mouse, Alt-Tab and `focus-window` by id focus a pinned
+   window; a committed workspace switch gives the focus to the destination workspace's window;
+   activating a workspace window, a new window taking focus, showing a scratchpad or the last
+   pinned window leaving clears it; `focus-tiling`, `focus-floating` and
+   `switch-focus-between-floating-and-tiling` are the keyboard's way in and out.
+4. Later, if wanted: a window rule (`open-pinned`), pointer-transparent pinned windows (the open
+   question in #932), dragging from the overview.
+
+Decisions taken while building stage 1:
+- Rule for dialogs: a child of a pinned window that opens floating opens pinned, right above its
+  parent; one that opens tiled, fullscreen or maximized opens on the active workspace of the
+  parent's monitor and the parent stays pinned. The first configure and the map agree for
+  floating and `open-floating false` children (`Layout::nuri_scratch_configure_ws()` and
+  `Layout::nuri_pinned_add_window()`; client tests
+  `a_dialog_of_a_pinned_window_is_configured_for_where_it_opens` and
+  `a_dialog_of_a_pinned_window_under_a_shown_scratchpad`). Not for a child that asks for
+  fullscreen or maximize before it maps: the configure hook sees the rules but not that request,
+  so it sizes the window for the layer, and the map puts it on the workspace or the shown
+  scratchpad. It shows only where those differ in size (a reduced scratchpad), as one resize
+  after the map; fixing it means passing the request through the five hook lines in
+  `src/handlers/xdg_shell.rs`.
+- Requests that would tile a pinned window (floating toggle, fullscreen, maximize; by id or from
+  the client) unpin it onto the active workspace first; upstream then carries the request out
+  there. Six two-line hooks in `src/layout/mod.rs`.
+- A drag keeps the window pinned; the "was pinned" mark lives in fork state (`Pinned::dragged`),
+  not in upstream's `InteractiveMoveData`. A drag does not start in the overview or under a
+  shown scratchpad.
+- `move-window-to-monitor` keeps it pinned; `move-window-to-workspace` and
+  `move-window-to-scratchpad` unpin.
+- Output removal merges the monitor's pinned windows into the primary monitor's layer (bottom to
+  top, so the stacking order survives; positions are a share of the working area).
+
+Known limits: see the user page. Not checked by eye yet: the stacking above a fullscreen window
+and under the scratchpad's dim, the close animation of the last pinned window, the overview, the
+feel of a drag, and noctalia's window list after pinning.

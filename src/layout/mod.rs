@@ -3371,6 +3371,8 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn toggle_window_floating(&mut self, window: Option<&W::Id>) {
+        // nuri(pinned): a pinned window leaves its layer before it is tiled.
+        self.nuri_pinned_before_tiling(window, true);
         if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
             if window.is_none() || window == Some(move_.tile.window().id()) {
                 move_.is_floating = !move_.is_floating;
@@ -3434,6 +3436,8 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn set_window_floating(&mut self, window: Option<&W::Id>, floating: bool) {
+        // nuri(pinned): a pinned window leaves its layer before it is tiled.
+        self.nuri_pinned_before_tiling(window, !floating);
         if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
             if window.is_none() || window == Some(move_.tile.window().id()) {
                 if move_.is_floating != floating {
@@ -3744,6 +3748,8 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn set_fullscreen(&mut self, id: &W::Id, is_fullscreen: bool) {
+        // nuri(pinned): a pinned window leaves its layer before it is tiled.
+        self.nuri_pinned_before_tiling(Some(id), is_fullscreen);
         // Check if this is a request to unset the windowed fullscreen state.
         if !is_fullscreen {
             let mut handled = false;
@@ -3773,6 +3779,8 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn toggle_fullscreen(&mut self, id: &W::Id) {
+        // nuri(pinned): a pinned window leaves its layer before it is tiled.
+        self.nuri_pinned_before_tiling(Some(id), true);
         if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
             if move_.tile.window().id() == id {
                 return;
@@ -3833,6 +3841,8 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn set_maximized(&mut self, id: &W::Id, maximize: bool) {
+        // nuri(pinned): a pinned window leaves its layer before it is tiled.
+        self.nuri_pinned_before_tiling(Some(id), maximize);
         if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
             if move_.tile.window().id() == id {
                 return;
@@ -3848,6 +3858,8 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn toggle_maximized(&mut self, id: &W::Id) {
+        // nuri(pinned): a pinned window leaves its layer before it is tiled.
+        self.nuri_pinned_before_tiling(Some(id), true);
         if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
             if move_.tile.window().id() == id {
                 return;

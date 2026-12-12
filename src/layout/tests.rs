@@ -816,6 +816,12 @@ enum Op {
         #[proptest(strategy = "proptest::option::of(arbitrary_layout_part().prop_map(Box::new))")]
         layout_config: Option<Box<niri_config::LayoutPart>>,
     },
+    // nuri(pinned)
+    #[proptest(weight = 4)]
+    NuriToggleWindowPinned {
+        #[proptest(strategy = "proptest::option::of(1..=5usize)")]
+        id: Option<usize>,
+    },
 }
 
 impl Op {
@@ -1628,6 +1634,8 @@ impl Op {
                 height,
                 layout_config,
             } => nuri_scratchpad::apply_config(layout, name, height, layout_config),
+            // nuri(pinned)
+            Op::NuriToggleWindowPinned { id } => nuri_pinned::toggle(layout, id),
             Op::AdvanceAnimations { msec_delta } => {
                 let mut now = layout.clock.now_unadjusted();
                 if msec_delta >= 0 {
@@ -2056,6 +2064,8 @@ fn operations_dont_panic() {
         Op::ConsumeOrExpelWindowRight { id: None },
         Op::MoveWorkspaceToOutput(1),
         Op::ToggleColumnTabbedDisplay,
+        // nuri(pinned)
+        Op::NuriToggleWindowPinned { id: None },
         // nuri(scratchpad)
         Op::ToggleScratchpad(1),
         Op::MoveWindowToScratchpad {
@@ -2277,6 +2287,8 @@ fn operations_from_starting_state_dont_panic() {
         Op::ConsumeOrExpelWindowLeft { id: None },
         Op::ConsumeOrExpelWindowRight { id: None },
         Op::ToggleColumnTabbedDisplay,
+        // nuri(pinned)
+        Op::NuriToggleWindowPinned { id: None },
         // nuri(scratchpad)
         Op::ToggleScratchpad(1),
         Op::MoveWindowToScratchpad {

@@ -191,6 +191,17 @@ impl<W: LayoutElement> Monitor<W> {
         focus_ring: bool,
         push: &mut dyn FnMut(MonitorRenderElement<R>),
     ) {
+        // nuri(pinned): then the pinned windows, under the dim backdrop and above the workspaces.
+        self.nuri_render_scratchpads_and_backdrop(ctx.r(), focus_ring, push);
+        self.nuri_render_pinned(ctx.r(), focus_ring, push);
+    }
+
+    fn nuri_render_scratchpads_and_backdrop<R: NiriRenderer>(
+        &self,
+        mut ctx: RenderCtx<R>,
+        focus_ring: bool,
+        push: &mut dyn FnMut(MonitorRenderElement<R>),
+    ) {
         if !self.nuri_scratchpads.is_visible() {
             return;
         }
@@ -431,7 +442,10 @@ impl<W: LayoutElement> Monitor<W> {
         &self,
         pos_within_output: Point<f64, Logical>,
     ) -> Option<Option<(&W, HitType)>> {
-        let (ws, loc, pos) = self.nuri_scratch_hit(pos_within_output)?;
+        let Some((ws, loc, pos)) = self.nuri_scratch_hit(pos_within_output) else {
+            // nuri(pinned): without a scratchpad shown, a pinned window before the workspaces.
+            return self.nuri_pinned_window_under(pos_within_output).map(Some);
+        };
         Some(
             pos.and_then(|pos| ws.window_under(pos))
                 .map(|(win, hit)| (win, hit.offset_win_pos(loc))),
@@ -443,7 +457,10 @@ impl<W: LayoutElement> Monitor<W> {
         &self,
         pos_within_output: Point<f64, Logical>,
     ) -> Option<Option<ResizeEdge>> {
-        let (ws, _, pos) = self.nuri_scratch_hit(pos_within_output)?;
+        let Some((ws, _, pos)) = self.nuri_scratch_hit(pos_within_output) else {
+            // nuri(pinned): without a scratchpad shown, a pinned window before the workspaces.
+            return self.nuri_pinned_resize_edges_under(pos_within_output);
+        };
         Some(pos.and_then(|pos| ws.resize_edges_under(pos)))
     }
 

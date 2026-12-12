@@ -69,6 +69,8 @@ use crate::window::Mapped;
 pub mod backend_ext;
 pub mod click_grab;
 pub mod move_grab;
+// nuri(pinned)
+mod nuri_pinned;
 // nuri(scratchpad)
 mod nuri_scratchpad;
 pub mod pick_color_grab;
@@ -1811,6 +1813,10 @@ impl State {
             Action::ToggleScratchpad(_)
             | Action::MoveWindowToScratchpad(..)
             | Action::MoveWindowToScratchpadById { .. } => self.nuri_scratchpad_action(action),
+            // nuri(pinned)
+            Action::ToggleWindowPinned | Action::ToggleWindowPinnedById(_) => {
+                self.nuri_pinned_action(action)
+            }
             Action::MoveWindowToNewWorkspaceBelow(reference, focus) => {
                 self.move_window_to_new_workspace(reference, true, focus);
             }

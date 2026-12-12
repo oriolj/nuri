@@ -410,6 +410,10 @@ pub enum Action {
         name: String,
         focus: bool,
     },
+    // nuri(pinned)
+    ToggleWindowPinned,
+    #[knuffel(skip)]
+    ToggleWindowPinnedById(u64),
     MoveWindowToNewWorkspaceBelow(
         #[knuffel(argument)] Option<WorkspaceReference>,
         #[knuffel(property(name = "focus"), default = true)] bool,
@@ -790,6 +794,11 @@ impl From<niri_ipc::Action> for Action {
                 name,
                 focus,
             },
+            // nuri(pinned)
+            niri_ipc::Action::ToggleWindowPinned { id: None } => Self::ToggleWindowPinned,
+            niri_ipc::Action::ToggleWindowPinned { id: Some(id) } => {
+                Self::ToggleWindowPinnedById(id)
+            }
             niri_ipc::Action::MoveWindowToNewWorkspaceBelow { reference, focus } => {
                 Self::MoveWindowToNewWorkspaceBelow(reference.map(WorkspaceReference::from), focus)
             }

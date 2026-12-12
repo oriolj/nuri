@@ -33,6 +33,8 @@ use crate::utils::{
     output_size, round_logical_in_physical, round_logical_in_physical_max1, ResizeEdge,
 };
 
+// nuri(pinned): the pinned layer on screen.
+mod pinned_layer;
 // nuri(scratchpad): the shown scratchpad's overlay.
 mod scratchpad_overlay;
 

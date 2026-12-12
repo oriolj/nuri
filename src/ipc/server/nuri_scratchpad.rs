@@ -12,6 +12,10 @@
 //! workspace when the drag began (which noctalia rightly ignores) and has none after the drop. The
 //! layout tells about that drop (`Layout::nuri_scratch_take_ipc_resync()`), and the refresh after
 //! it sends the whole list too.
+//!
+//! nuri(pinned): a pinned window has no workspace either (`src/layout/pinned.rs`), and
+//! `Layout::nuri_scratch_windows()` lists it, so pinning a window sends the whole list the same
+//! way. A drop into a pinned layer needs nothing: only a window dragged out of one lands there.
 
 use niri_ipc::state::{EventStreamStatePart as _, WindowsState};
 use niri_ipc::Event;

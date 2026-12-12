@@ -8,6 +8,7 @@ upstream niri does; niri's own documentation is the [wiki](../wiki/).
 |---|---|---|---|
 | A window returns to its column after fullscreen or maximize | [fullscreen-restore.md](fullscreen-restore.md) | none, always on | on `master` |
 | Scratchpads and the drop-down console | [scratchpads.md](scratchpads.md) | `scratchpad "name" { }`, an animation entry, two actions, a window rule | on `master` |
+| Pinned windows: a floating window on every workspace of its monitor | [pinned-windows.md](pinned-windows.md) | none; one action, `toggle-window-pinned` | on `feature/pinned` (stage 1: no keyboard focus yet) |
 
 nuri-only options go in `~/.config/nuri/config.kdl`, which starts with
 `include "~/.config/niri/config.kdl"`: plain niri rejects options it does not know, so they must

@@ -732,6 +732,25 @@ pub enum Action {
         #[cfg_attr(feature = "clap", arg(long, action = clap::ArgAction::Set, default_value_t = true))]
         focus: bool,
     },
+    // nuri(pinned)
+    /// Pin a window so that it stays on every workspace of its monitor, or unpin it (nuri).
+    ///
+    /// A pinned window floats above the workspaces of its monitor, a fullscreen window included,
+    /// and stays where it is when the workspace changes. Unpinning puts it on the monitor's
+    /// active workspace, floating, in the same place. A fullscreen or maximized window, a window
+    /// in a scratchpad and a window being dragged are not pinned.
+    #[cfg_attr(
+        feature = "clap",
+        clap(about = "Pin a window to every workspace of its monitor, or unpin it (nuri)")
+    )]
+    ToggleWindowPinned {
+        /// Id of the window to pin or unpin.
+        ///
+        /// If `None`: the pinned window under the pointer is unpinned if there is one,
+        /// otherwise the focused window is pinned.
+        #[cfg_attr(feature = "clap", arg(long))]
+        id: Option<u64>,
+    },
     /// Move the focused window to a new workspace below a workspace.
     #[cfg_attr(
         feature = "clap",
