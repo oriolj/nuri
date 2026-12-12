@@ -58,6 +58,9 @@ pub struct ResolvedWindowRules {
     /// Workspace to open this window on.
     pub open_on_workspace: Option<String>,
 
+    /// nuri(scratchpad): scratchpad to open this window in, without showing it.
+    pub open_in_scratchpad: Option<String>,
+
     /// Whether the window should open full-width.
     pub open_maximized: Option<bool>,
 
@@ -247,6 +250,11 @@ impl ResolvedWindowRules {
 
                 if let Some(x) = rule.open_on_workspace.as_deref() {
                     open_on_workspace = Some(x);
+                }
+
+                // nuri(scratchpad)
+                if let Some(x) = rule.open_in_scratchpad.as_deref() {
+                    resolved.open_in_scratchpad = Some(x.to_owned());
                 }
 
                 if let Some(x) = rule.open_maximized {

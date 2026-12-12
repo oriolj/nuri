@@ -110,6 +110,9 @@ pub struct Workspace<W: LayoutElement> {
     /// Layout config overrides for this workspace.
     layout_config: Option<niri_config::LayoutPart>,
 
+    /// nuri(scratchpad): the part of the output's working area it uses (all of it, normally).
+    pub(super) nuri_band: super::scratchpad::Band,
+
     /// Unique ID of this workspace.
     id: WorkspaceId,
 }
@@ -275,6 +278,8 @@ impl<W: LayoutElement> Workspace<W> {
             options,
             name: config.map(|c| c.name.0),
             layout_config,
+            // nuri(scratchpad)
+            nuri_band: Default::default(),
             id: WorkspaceId::next(),
         }
     }
@@ -337,6 +342,8 @@ impl<W: LayoutElement> Workspace<W> {
             options,
             name: config.map(|c| c.name.0),
             layout_config,
+            // nuri(scratchpad)
+            nuri_band: Default::default(),
             id: WorkspaceId::next(),
         }
     }
@@ -562,6 +569,8 @@ impl<W: LayoutElement> Workspace<W> {
         let transform = output.current_transform();
         let view_size = output_size(output);
         let working_area = compute_working_area(output);
+        // nuri(scratchpad): a scratchpad that uses a band of the working area.
+        let working_area = self.nuri_working_area(working_area, scale.fractional_scale());
         self.set_view_size(scale, transform, view_size, working_area);
     }
 

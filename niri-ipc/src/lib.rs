@@ -689,6 +689,49 @@ pub enum Action {
         #[cfg_attr(feature = "clap", arg(long, action = clap::ArgAction::Set, default_value_t = true))]
         focus: bool,
     },
+    // nuri(scratchpad)
+    /// Show a scratchpad on the focused monitor, or hide it if it is shown there (nuri).
+    #[cfg_attr(
+        feature = "clap",
+        clap(about = "Show or hide a scratchpad on the focused monitor (nuri)")
+    )]
+    ToggleScratchpad {
+        /// Name of the scratchpad, created on first use.
+        #[cfg_attr(feature = "clap", arg())]
+        name: String,
+    },
+    /// Move a window to a scratchpad, or back out of it if it is already there (nuri).
+    ///
+    /// A window already in the named scratchpad moves to the workspace under it (the active
+    /// workspace of the scratchpad's monitor), like Hyprland's `movetoworkspace special`.
+    #[cfg_attr(
+        feature = "clap",
+        clap(about = "Move the focused window to a scratchpad, or back out of it (nuri)")
+    )]
+    MoveWindowToScratchpad {
+        /// Id of the window to move.
+        ///
+        /// If `None`, uses the focused window.
+        #[cfg_attr(feature = "clap", arg(long))]
+        window_id: Option<u64>,
+
+        /// Name of the scratchpad, created on first use.
+        #[cfg_attr(feature = "clap", arg())]
+        name: String,
+
+        /// Whether the focus should follow the moved window.
+        ///
+        /// If `true` (the default) and the window to move is focused, the scratchpad is shown on
+        /// the focused monitor with the window focused. If `false`, the window goes into the
+        /// scratchpad without changing what is shown.
+        ///
+        /// Moving back out: a scratchpad left empty hides, and with `true` the window keeps the
+        /// focus on the workspace; a scratchpad with other windows stays as it is, its focus on
+        /// its next window.
+        #[serde(default = "default_true")]
+        #[cfg_attr(feature = "clap", arg(long, action = clap::ArgAction::Set, default_value_t = true))]
+        focus: bool,
+    },
     /// Move the focused window to a new workspace below a workspace.
     #[cfg_attr(
         feature = "clap",

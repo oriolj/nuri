@@ -86,6 +86,8 @@ pub mod shadow;
 pub mod tab_indicator;
 pub mod tile;
 pub mod workspace;
+// nuri(scratchpad)
+mod scratchpad;
 
 #[cfg(test)]
 mod tests;
@@ -372,6 +374,8 @@ pub struct Layout<W: LayoutElement> {
     overview_progress: Option<OverviewProgress>,
     /// Configurable properties of the layout.
     options: Rc<Options>,
+    /// nuri(scratchpad): scratchpads while there are no outputs (otherwise on the monitors).
+    nuri_scratchpads: scratchpad::Scratchpads<W>,
 }
 
 #[derive(Debug)]
@@ -728,6 +732,7 @@ impl<W: LayoutElement> Layout<W> {
             overview_open: false,
             overview_progress: None,
             options: Rc::new(options),
+            nuri_scratchpads: Default::default(),
         }
     }
 
@@ -741,6 +746,8 @@ impl<W: LayoutElement> Layout<W> {
                 Workspace::new_with_config_no_outputs(Some(ws.clone()), clock.clone(), opts.clone())
             })
             .collect();
+        // nuri(scratchpad): the scratchpads the config names exist, hidden, from the start.
+        let nuri_scratchpads = scratchpad::Scratchpads::from_config(config, &clock, &opts);
 
         Self {
             monitor_set: MonitorSet::NoOutputs { workspaces },
@@ -753,6 +760,7 @@ impl<W: LayoutElement> Layout<W> {
             overview_open: false,
             overview_progress: None,
             options: opts,
+            nuri_scratchpads,
         }
     }
 
@@ -871,10 +879,14 @@ impl<W: LayoutElement> Layout<W> {
                     active_monitor_idx: 0,
                 }
             }
-        }
+        };
+        // nuri(scratchpad): scratchpads waiting without outputs go to the new monitor.
+        self.nuri_scratch_attach_waiting();
     }
 
     pub fn remove_output(&mut self, output: &Output) {
+        // nuri(scratchpad): its scratchpads wait until the end, then go to the primary, hidden.
+        self.nuri_scratch_remove_output(output);
         self.monitor_set = match mem::take(&mut self.monitor_set) {
             MonitorSet::Normal {
                 mut monitors,
@@ -939,7 +951,9 @@ impl<W: LayoutElement> Layout<W> {
             MonitorSet::NoOutputs { .. } => {
                 panic!("tried to remove output when there were already none")
             }
-        }
+        };
+        // nuri(scratchpad)
+        self.nuri_scratch_attach_waiting();
     }
 
     pub fn add_column_by_idx(
@@ -978,6 +992,19 @@ impl<W: LayoutElement> Layout<W> {
         is_floating: bool,
         activate: ActivateWindow,
     ) -> Option<&Output> {
+        // nuri(scratchpad): into a shown scratchpad, or next to a window in one.
+        if let Some(loc) = self.nuri_scratch_resolve_target(&target) {
+            return self.nuri_scratch_add_window(
+                loc,
+                window,
+                target,
+                width,
+                height,
+                is_full_width,
+                is_floating,
+                activate,
+            );
+        }
         let scrolling_height = height.map(SizeChange::from);
         let id = window.id().clone();
 
@@ -1155,6 +1182,10 @@ impl<W: LayoutElement> Layout<W> {
         window: &W::Id,
         transaction: Transaction,
     ) -> Option<RemovedTile<W>> {
+        // nuri(scratchpad): windows in scratchpads.
+        if let Some(loc) = self.nuri_scratch_find_window(window) {
+            return self.nuri_scratch_remove_window(loc, window, transaction);
+        }
         if let Some(state) = &self.interactive_move {
             match state {
                 InteractiveMoveState::Starting { window_id, .. } => {
@@ -1256,6 +1287,10 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn update_window(&mut self, window: &W::Id, serial: Option<Serial>) {
+        // nuri(scratchpad): windows in scratchpads.
+        if let Some(ws) = self.nuri_scratch_ws_mut(window) {
+            return ws.update_window(window, serial);
+        }
         if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
             if move_.tile.window().id() == window {
                 // Do this before calling update_window() so it can get up-to-date info.
@@ -1345,6 +1380,10 @@ impl<W: LayoutElement> Layout<W> {
         &mut self,
         reference: WorkspaceReference,
     ) -> Option<&mut Workspace<W>> {
+        // nuri(scratchpad): a scratchpad's workspace is not a workspace reference target.
+        if self.nuri_scratch_is_ref(&reference) {
+            return None;
+        }
         if let WorkspaceReference::Index(index) = reference {
             self.active_monitor().and_then(|m| {
                 let index = index.saturating_sub(1) as usize;
@@ -1400,6 +1439,10 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn find_window_and_output(&self, wl_surface: &WlSurface) -> Option<(&W, Option<&Output>)> {
+        // nuri(scratchpad): windows in scratchpads.
+        if let Some(found) = self.nuri_scratch_find_wl_surface(wl_surface) {
+            return Some(found);
+        }
         if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
             if move_.tile.window().is_wl_surface(wl_surface) {
                 return Some((move_.tile.window(), Some(&move_.output)));
@@ -1432,6 +1475,10 @@ impl<W: LayoutElement> Layout<W> {
         &mut self,
         wl_surface: &WlSurface,
     ) -> Option<(&mut W, Option<&Output>)> {
+        // nuri(scratchpad): windows in scratchpads.
+        if self.nuri_scratch_find_wl_surface(wl_surface).is_some() {
+            return self.nuri_scratch_find_wl_surface_mut(wl_surface);
+        }
         if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
             if move_.tile.window().is_wl_surface(wl_surface) {
                 return Some((move_.tile.window_mut(), Some(&move_.output)));
@@ -1468,6 +1515,10 @@ impl<W: LayoutElement> Layout<W> {
     /// layout where popups are normally kept constrained to the column width. This is used for
     /// IME popups where this is a more expected behavior.
     pub fn popup_target_rect(&self, window: &W::Id, overflow: bool) -> Rectangle<f64, Logical> {
+        // nuri(scratchpad): windows in scratchpads.
+        if let Some(rect) = self.nuri_scratch_popup_target_rect(window, overflow) {
+            return rect;
+        }
         if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
             if move_.tile.window().id() == window {
                 // Follow the scrolling layout logic.
@@ -1511,6 +1562,10 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn scroll_amount_to_activate(&self, window: &W::Id) -> f64 {
+        // nuri(scratchpad): windows in scratchpads.
+        if let Some(ws) = self.nuri_scratch_ws(window) {
+            return ws.scroll_amount_to_activate(window);
+        }
         if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
             if move_.tile.window().id() == window {
                 return 0.;
@@ -1529,6 +1584,10 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn should_trigger_focus_follows_mouse_on(&self, window: &W::Id) -> bool {
+        // nuri(scratchpad): windows in scratchpads.
+        if let Some(is_shown) = self.nuri_scratch_window_is_shown(window) {
+            return is_shown;
+        }
         // During an animation, it's easy to trigger focus-follows-mouse on the previous workspace,
         // especially when clicking to switch workspace on a bar of some kind. This cancels the
         // workspace switch, which is annoying and not intended.
@@ -1564,6 +1623,10 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn activate_window(&mut self, window: &W::Id) {
+        // nuri(scratchpad): activating a scratchpad window shows the scratchpad.
+        if self.nuri_scratch_activate_window(window, true) {
+            return;
+        }
         if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
             if move_.tile.window().id() == window {
                 return;
@@ -1600,6 +1663,10 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn activate_window_without_raising(&mut self, window: &W::Id) {
+        // nuri(scratchpad): activating a scratchpad window shows the scratchpad.
+        if self.nuri_scratch_activate_window(window, false) {
+            return;
+        }
         if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
             if move_.tile.window().id() == window {
                 return;
@@ -1673,7 +1740,8 @@ impl<W: LayoutElement> Layout<W> {
         };
 
         let mon = &mut monitors[*active_monitor_idx];
-        Some(&mut mon.workspaces[mon.active_workspace_idx])
+        // nuri(scratchpad): a shown scratchpad is the active workspace.
+        Some(mon.active_workspace())
     }
 
     pub fn windows_for_output(&self, output: &Output) -> impl Iterator<Item = &W> + '_ {
@@ -1691,6 +1759,8 @@ impl<W: LayoutElement> Layout<W> {
 
         let mon = monitors.iter().find(|mon| &mon.output == output).unwrap();
         let mon_windows = mon.workspaces.iter().flat_map(|ws| ws.windows());
+        // nuri(scratchpad): the monitor's scratchpads are on its output too.
+        let mon_windows = mon_windows.chain(mon.nuri_scratchpads.windows());
 
         moving_window.chain(mon_windows)
     }
@@ -1713,6 +1783,8 @@ impl<W: LayoutElement> Layout<W> {
             .find(|mon| &mon.output == output)
             .unwrap();
         let mon_windows = mon.workspaces.iter_mut().flat_map(|ws| ws.windows_mut());
+        // nuri(scratchpad): the monitor's scratchpads are on its output too.
+        let mon_windows = mon_windows.chain(mon.nuri_scratchpads.windows_mut());
 
         moving_window.chain(mon_windows)
     }
@@ -1721,6 +1793,8 @@ impl<W: LayoutElement> Layout<W> {
         &self,
         mut f: impl FnMut(&W, Option<&Output>, Option<WorkspaceId>, WindowLayout),
     ) {
+        // nuri(scratchpad): windows in scratchpads, without a workspace.
+        self.nuri_scratch_with_windows(&mut f);
         if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
             // We don't fill any positions for interactively moved windows.
             let layout = move_.tile.ipc_layout_template();
@@ -1748,6 +1822,8 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn with_windows_mut(&mut self, mut f: impl FnMut(&mut W, Option<&Output>)) {
+        // nuri(scratchpad): windows in scratchpads.
+        self.nuri_scratch_with_windows_mut(&mut f);
         if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
             f(move_.tile.window_mut(), Some(&move_.output));
         }
@@ -2534,6 +2610,9 @@ impl<W: LayoutElement> Layout<W> {
 
         use approx::assert_abs_diff_eq;
 
+        // nuri(scratchpad)
+        self.nuri_scratch_verify_invariants();
+
         let zoom = self.overview_zoom();
 
         let mut move_win_id = None;
@@ -2761,7 +2840,8 @@ impl<W: LayoutElement> Layout<W> {
                 let zoom = mon.overview_zoom();
                 scrolled |= mon.dnd_scroll_gesture_scroll(pos_within_output, 1. / zoom);
 
-                if is_scrolling {
+                // nuri(scratchpad): the edge scroll goes to a shown scratchpad, not under it.
+                if is_scrolling && !mon.nuri_scratch_dnd_scroll(pos_within_output, &mut scrolled) {
                     if let Some((ws, geo)) = mon.workspace_under(pos_within_output) {
                         let idx = mon.idx_of_ws(ws.id()).unwrap();
                         let ws = &mut mon.workspaces[idx];
@@ -2786,6 +2866,8 @@ impl<W: LayoutElement> Layout<W> {
                             mon.workspace_under_narrow(pos_within_output)
                                 .map(|ws| DndHoldTarget::Workspace(ws.id()))
                         });
+                    // nuri(scratchpad): no hold on a scratchpad's window, not in `workspaces`.
+                    let target = mon.nuri_scratch_dnd_hold_target(target);
 
                     let dnd = self.dnd.as_mut().unwrap();
                     if let Some(target) = target {
@@ -2865,6 +2947,8 @@ impl<W: LayoutElement> Layout<W> {
                 }
             }
         }
+        // nuri(scratchpad): those kept while there are no outputs (monitors do their own).
+        self.nuri_scratchpads.advance_animations();
     }
 
     pub fn are_animations_ongoing(&self, output: Option<&Output>) -> bool {
@@ -2976,6 +3060,8 @@ impl<W: LayoutElement> Layout<W> {
                 }
             }
         }
+        // nuri(scratchpad): those kept while there are no outputs (monitors do their own).
+        self.nuri_scratchpads.update_shaders();
     }
 
     fn update_insert_hint(&mut self, output: Option<&Output>) {
@@ -2997,6 +3083,11 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         let _span = tracy_client::span!("Layout::update_insert_hint::update");
+
+        // nuri(scratchpad): the hint goes into a scratchpad shown on the move's output.
+        let Some(move_) = self.nuri_scratch_update_insert_hint(move_) else {
+            return;
+        };
 
         if let Some(mon) = self.monitor_for_output_mut(&move_.output) {
             let zoom = mon.overview_zoom();
@@ -3089,6 +3180,9 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn update_config(&mut self, config: &Config) {
+        // nuri(scratchpad): new `scratchpad` sections are created, all get their settings.
+        self.nuri_scratch_update_config(config);
+
         // Update workspace-specific config for all named workspaces.
         for ws in self.workspaces_mut() {
             let Some(name) = ws.name() else { continue };
@@ -3125,6 +3219,8 @@ impl<W: LayoutElement> Layout<W> {
                 }
             }
         }
+        // nuri(scratchpad): those kept while there are no outputs (monitors do their own).
+        self.nuri_scratchpads.update_config(options.clone());
 
         self.options = options;
     }
@@ -3430,6 +3526,10 @@ impl<W: LayoutElement> Layout<W> {
         target_ws_idx: Option<usize>,
         activate: ActivateWindow,
     ) {
+        // nuri(scratchpad): a window in a scratchpad, or the focused one of a shown scratchpad.
+        if self.nuri_scratch_move_to_output(window, output, target_ws_idx, activate) {
+            return;
+        }
         if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
             if window.is_none() || window == Some(move_.tile.window().id()) {
                 return;
@@ -3824,6 +3924,10 @@ impl<W: LayoutElement> Layout<W> {
         workspace_idx: Option<usize>,
         is_touchpad: bool,
     ) {
+        // nuri(scratchpad): on the active workspace of a monitor showing a scratchpad.
+        if self.nuri_scratch_view_offset_gesture_begin(output, workspace_idx, is_touchpad) {
+            return;
+        }
         let monitors = match &mut self.monitor_set {
             MonitorSet::Normal { monitors, .. } => monitors,
             MonitorSet::NoOutputs { .. } => unreachable!(),
@@ -3850,6 +3954,12 @@ impl<W: LayoutElement> Layout<W> {
         timestamp: Duration,
         is_touchpad: bool,
     ) -> Option<Option<Output>> {
+        // nuri(scratchpad): a gesture going on in a scratchpad.
+        if let Some(rv) =
+            self.nuri_scratch_view_offset_gesture_update(delta_x, timestamp, is_touchpad)
+        {
+            return Some(rv);
+        }
         let zoom = self.overview_zoom();
         let delta_x = delta_x / zoom;
 
@@ -3876,6 +3986,10 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn view_offset_gesture_end(&mut self, is_touchpad: Option<bool>) -> Option<Output> {
+        // nuri(scratchpad)
+        if let Some(rv) = self.nuri_scratch_view_offset_gesture_end(is_touchpad) {
+            return Some(rv);
+        }
         let monitors = match &mut self.monitor_set {
             MonitorSet::Normal { monitors, .. } => monitors,
             MonitorSet::NoOutputs { .. } => return None,
@@ -3971,6 +4085,12 @@ impl<W: LayoutElement> Layout<W> {
     ) -> bool {
         if self.interactive_move.is_some() {
             return false;
+        }
+        // nuri(scratchpad): a drag starting in a shown scratchpad.
+        if let Some(rv) =
+            self.nuri_scratch_interactive_move_begin(&window_id, output, start_pos_within_output)
+        {
+            return rv;
         }
 
         let Some((mon, (ws, ws_geo))) = self.monitors().find_map(|mon| {
@@ -4119,6 +4239,8 @@ impl<W: LayoutElement> Layout<W> {
                         tile_pos = Some((ws_geo.loc + tile_offset.upscale(zoom), zoom));
                     }
                 }
+                // nuri(scratchpad): or in a shown scratchpad.
+                tile_pos = tile_pos.or_else(|| self.nuri_scratch_tile_render_pos(window, &output));
 
                 // Clear it before calling remove_window() to avoid running interactive_move_end()
                 // in the middle of interactive_move_update() and the confusion that causes.
@@ -4207,6 +4329,8 @@ impl<W: LayoutElement> Layout<W> {
                         ws_id = Some(id);
                     }
                 }
+                // nuri(scratchpad): over a shown scratchpad, the drop goes into it.
+                let ws_id = self.nuri_scratch_insert_ws_id(&output).or(ws_id);
 
                 // If moved over a different workspace, reset the config override.
                 let mut update_config = false;
@@ -4324,6 +4448,11 @@ impl<W: LayoutElement> Layout<W> {
                 self.options.animations.window_movement.0,
             );
         }
+
+        // nuri(scratchpad): a drop on a monitor showing a scratchpad goes into it.
+        let Some(move_) = self.nuri_scratch_interactive_move_end(move_) else {
+            return;
+        };
 
         // Dragging in the overview shouldn't switch the workspace and so on.
         let allow_to_activate_workspace = !self.overview_open;
@@ -4560,6 +4689,10 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn interactive_resize_begin(&mut self, window: W::Id, edges: ResizeEdge) -> bool {
+        // nuri(scratchpad): windows in scratchpads.
+        if let Some(ws) = self.nuri_scratch_ws_mut(&window) {
+            return ws.interactive_resize_begin(window, edges);
+        }
         match &mut self.monitor_set {
             MonitorSet::Normal { monitors, .. } => {
                 for mon in monitors {
@@ -4587,6 +4720,10 @@ impl<W: LayoutElement> Layout<W> {
         window: &W::Id,
         delta: Point<f64, Logical>,
     ) -> bool {
+        // nuri(scratchpad): windows in scratchpads.
+        if let Some(ws) = self.nuri_scratch_ws_mut(window) {
+            return ws.interactive_resize_update(window, delta);
+        }
         if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
             if move_.tile.window().id() == window {
                 return false;
@@ -4616,6 +4753,10 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn interactive_resize_end(&mut self, window: &W::Id) {
+        // nuri(scratchpad): windows in scratchpads.
+        if let Some(ws) = self.nuri_scratch_ws_mut(window) {
+            return ws.interactive_resize_end(Some(window));
+        }
         if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
             if move_.tile.window().id() == window {
                 return;
@@ -4690,6 +4831,8 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn set_workspace_name(&mut self, name: String, reference: Option<WorkspaceReference>) {
+        // nuri(scratchpad): without a reference, the workspace under a shown scratchpad.
+        let reference = reference.or_else(|| self.nuri_scratch_underlying_ref());
         // ignore the request if the name is already used by another workspace
         if self.find_workspace_by_name(&name).is_some() {
             return;
@@ -4740,6 +4883,8 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn unset_workspace_name(&mut self, reference: Option<WorkspaceReference>) {
+        // nuri(scratchpad): without a reference, the workspace under a shown scratchpad.
+        let reference = reference.or_else(|| self.nuri_scratch_underlying_ref());
         let ws = if let Some(reference) = reference {
             self.find_workspace_by_ref(reference)
         } else {
@@ -4754,6 +4899,8 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn set_monitors_overview_state(&mut self) {
+        // nuri(scratchpad): opening the overview hides the scratchpads.
+        self.nuri_scratch_hide_for_overview();
         let MonitorSet::Normal { monitors, .. } = &mut self.monitor_set else {
             return;
         };
@@ -4828,6 +4975,11 @@ impl<W: LayoutElement> Layout<W> {
         xray_has_blocked_out_layers: bool,
         window: &W::Id,
     ) {
+        // nuri(scratchpad): windows in scratchpads.
+        if let Some(loc) = self.nuri_scratch_find_window(window) {
+            let blocked = xray_has_blocked_out_layers;
+            return self.nuri_scratch_store_unmap_snapshot(loc, renderer, xray, blocked, window);
+        }
         let _span = tracy_client::span!("Layout::store_unmap_snapshot");
 
         let zoom = self.overview_zoom();
@@ -4887,6 +5039,10 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn clear_unmap_snapshot(&mut self, window: &W::Id) {
+        // nuri(scratchpad): windows in scratchpads.
+        if let Some(ws) = self.nuri_scratch_ws_mut(window) {
+            return ws.clear_unmap_snapshot(window);
+        }
         if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
             if move_.tile.window().id() == window {
                 let _ = move_.tile.take_unmap_snapshot();
@@ -4923,6 +5079,10 @@ impl<W: LayoutElement> Layout<W> {
         blocker: TransactionBlocker,
     ) {
         let _span = tracy_client::span!("Layout::start_close_animation_for_window");
+        // nuri(scratchpad): windows in scratchpads.
+        if let Some(ws) = self.nuri_scratch_ws_mut(window) {
+            return ws.start_close_animation_for_window(renderer, window, blocker);
+        }
 
         let zoom = self.overview_zoom();
 
@@ -5013,6 +5173,9 @@ impl<W: LayoutElement> Layout<W> {
         self.is_active = is_active;
 
         let mut ongoing_scrolling_dnd = self.dnd.is_some().then_some(true);
+        // nuri(scratchpad): a move starting in a scratchpad (the lookup below would unwrap).
+        let nuri_starting = self.nuri_scratch_starting_move_is_scrolling();
+        ongoing_scrolling_dnd = ongoing_scrolling_dnd.or(nuri_starting);
 
         if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
             let win = move_.tile.window_mut();
@@ -5061,6 +5224,8 @@ impl<W: LayoutElement> Layout<W> {
 
                     for (ws_idx, ws) in mon.workspaces.iter_mut().enumerate() {
                         let is_focused = is_active && ws_idx == mon.active_workspace_idx;
+                        // nuri(scratchpad): a shown scratchpad has the focus.
+                        let is_focused = is_focused && !mon.nuri_scratchpads.is_shown();
                         ws.refresh(is_active, is_focused);
 
                         if let Some(is_scrolling) = ongoing_scrolling_dnd {
@@ -5086,6 +5251,8 @@ impl<W: LayoutElement> Layout<W> {
                 }
             }
         }
+        // nuri(scratchpad)
+        self.nuri_scratch_refresh(ongoing_scrolling_dnd);
     }
 
     pub fn workspaces(
@@ -5120,9 +5287,10 @@ impl<W: LayoutElement> Layout<W> {
     pub fn workspaces_mut(&mut self) -> impl Iterator<Item = &mut Workspace<W>> + '_ {
         let (iter_normal, iter_no_outputs) = match &mut self.monitor_set {
             MonitorSet::Normal { monitors, .. } => {
+                // nuri(scratchpad): with the monitors' scratchpads (all per-window lookups).
                 let it = monitors
                     .iter_mut()
-                    .flat_map(|mon| mon.workspaces.iter_mut());
+                    .flat_map(|mon| mon.nuri_workspaces_mut());
 
                 (Some(it), None)
             }
@@ -5135,6 +5303,8 @@ impl<W: LayoutElement> Layout<W> {
 
         let iter_normal = iter_normal.into_iter().flatten();
         let iter_no_outputs = iter_no_outputs.into_iter().flatten();
+        // nuri(scratchpad): with the scratchpads kept while there are no outputs.
+        let iter_no_outputs = iter_no_outputs.chain(self.nuri_scratchpads.workspaces_mut());
         iter_normal.chain(iter_no_outputs)
     }
 
@@ -5149,6 +5319,8 @@ impl<W: LayoutElement> Layout<W> {
         let rest = self
             .workspaces()
             .flat_map(|(mon, _, ws)| ws.windows().map(move |win| (mon, win)));
+        // nuri(scratchpad): windows in scratchpads.
+        let rest = rest.chain(self.nuri_scratch_windows());
 
         moving_window.chain(rest)
     }

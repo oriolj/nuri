@@ -587,6 +587,8 @@ impl WindowMru {
             let mon = mon.expect("an active output exists so all workspaces have a monitor");
             let on_current_output = mon.output() == output;
             let on_current_workspace = on_current_output && mon.active_workspace_idx() == ws_idx;
+            // nuri(scratchpad): a shown scratchpad is the current workspace, not the one under it.
+            let on_current_workspace = on_current_workspace && !mon.nuri_scratch_is_shown();
 
             for mapped in ws.windows() {
                 let mut thumbnail = Thumbnail::from_mapped(mapped, niri.clock.clone(), config);
@@ -594,6 +596,13 @@ impl WindowMru {
                 thumbnail.on_current_workspace = on_current_workspace;
                 thumbnails.push(thumbnail);
             }
+        }
+        // nuri(scratchpad): scratchpad windows too; picking one shows its scratchpad.
+        for (mon_output, is_shown, mapped) in niri.layout.nuri_scratch_windows_for_mru() {
+            let mut thumbnail = Thumbnail::from_mapped(mapped, niri.clock.clone(), config);
+            thumbnail.on_current_output = mon_output == Some(output);
+            thumbnail.on_current_workspace = thumbnail.on_current_output && is_shown;
+            thumbnails.push(thumbnail);
         }
 
         thumbnails

@@ -3891,6 +3891,8 @@ impl Niri {
                     // Background and bottom layers move together with the workspaces.
                     if matches!(layer, Layer::Background | Layer::Bottom) {
                         let mon = self.layout.monitor_for_output(output)?;
+                        // nuri(scratchpad): under the dim backdrop of a shown scratchpad.
+                        mon.nuri_scratch_layer_under_backdrop(popup)?;
                         let (_, geo) = mon.workspace_under(pos_within_output)?;
                         layer_pos_within_output += geo.loc;
                         // Don't need to deal with zoom here because in the overview background and
@@ -5058,6 +5060,8 @@ impl Niri {
             }
         } else {
             push_popups_from_layer!(Layer::Top);
+            // nuri(scratchpad): one sliding from the top passes in front of the top layer.
+            mon.nuri_render_sliding(ctx.r(), focus_ring, &mut |elem| push(elem.into()));
             push_normal_from_layer!(Layer::Top);
 
             self.layout

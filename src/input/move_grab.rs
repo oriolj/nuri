@@ -139,7 +139,8 @@ impl MoveGrab {
 
     fn begin_view_offset(&mut self, data: &mut State) -> bool {
         let layout = &mut data.niri.layout;
-        let Some(ws_idx) = layout.workspaces().find_map(|(mon, ws_idx, ws)| {
+        // nuri(scratchpad): with the shown scratchpads, under their monitor's active index.
+        let Some(ws_idx) = layout.nuri_workspaces().find_map(|(mon, ws_idx, ws)| {
             let ws_idx = ws
                 .windows()
                 .any(|w| w.window == self.window)
@@ -192,7 +193,8 @@ impl MoveGrab {
                 let is_floating = data
                     .niri
                     .layout
-                    .workspaces()
+                    // nuri(scratchpad): with the shown scratchpads.
+                    .nuri_workspaces()
                     .find_map(|(_, _, ws)| {
                         ws.windows()
                             .any(|w| w.window == self.window)

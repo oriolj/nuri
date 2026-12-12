@@ -24,6 +24,8 @@ pub struct Animations {
     pub screenshot_ui_open: ScreenshotUiOpenAnim,
     pub overview_open_close: OverviewOpenCloseAnim,
     pub recent_windows_close: RecentWindowsCloseAnim,
+    // nuri(scratchpad): showing and hiding a scratchpad.
+    pub scratchpad_open_close: crate::scratchpad::ScratchpadOpenCloseAnim,
 }
 
 impl Default for Animations {
@@ -42,6 +44,8 @@ impl Default for Animations {
             screenshot_ui_open: Default::default(),
             overview_open_close: Default::default(),
             recent_windows_close: Default::default(),
+            // nuri(scratchpad)
+            scratchpad_open_close: Default::default(),
         }
     }
 }
@@ -76,6 +80,9 @@ pub struct AnimationsPart {
     pub overview_open_close: Option<OverviewOpenCloseAnim>,
     #[knuffel(child)]
     pub recent_windows_close: Option<RecentWindowsCloseAnim>,
+    // nuri(scratchpad)
+    #[knuffel(child)]
+    pub scratchpad_open_close: Option<crate::scratchpad::ScratchpadOpenCloseAnim>,
 }
 
 impl MergeWith<AnimationsPart> for Animations {
@@ -102,6 +109,8 @@ impl MergeWith<AnimationsPart> for Animations {
             screenshot_ui_open,
             overview_open_close,
             recent_windows_close,
+            // nuri(scratchpad)
+            scratchpad_open_close,
         );
     }
 }

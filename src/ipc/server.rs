@@ -39,6 +39,9 @@ use crate::niri::State;
 use crate::utils::{version, with_toplevel_role};
 use crate::window::Mapped;
 
+// nuri(scratchpad)
+mod nuri_scratchpad;
+
 // If an event stream client fails to read events fast enough that we accumulate more than this
 // number in our buffer, we drop that event stream client.
 const EVENT_STREAM_BUFFER_SIZE: usize = 64;
@@ -785,6 +788,9 @@ impl State {
         if focused_id.is_none() && ipc_focused_id.is_some() {
             events.push(Event::WindowFocusChanged { id: None });
         }
+
+        // nuri(scratchpad): one full WindowsChanged when a window entered a scratchpad.
+        let events = nuri_scratchpad::windows_events(state, events, layout);
 
         for event in events {
             state.apply(event.clone());

@@ -19,6 +19,8 @@ mod animations;
 mod fullscreen;
 // nuri(fullscreen-restore)
 mod nuri_fullscreen_restore;
+// nuri(scratchpad)
+mod nuri_scratchpad;
 
 impl<W: LayoutElement> Default for Layout<W> {
     fn default() -> Self {
@@ -795,10 +797,31 @@ enum Op {
         #[proptest(strategy = "arbitrary_layout_part().prop_map(Box::new)")]
         layout_config: Box<niri_config::LayoutPart>,
     },
+    // nuri(scratchpad)
+    ToggleScratchpad(#[proptest(strategy = "1..=2usize")] usize),
+    MoveWindowToScratchpad {
+        #[proptest(strategy = "proptest::option::of(1..=5usize)")]
+        window_id: Option<usize>,
+        #[proptest(strategy = "1..=2usize")]
+        name: usize,
+        focus: bool,
+    },
+    NuriScratchpadConfig {
+        #[proptest(strategy = "1..=2usize")]
+        name: usize,
+        #[proptest(strategy = "prop_oneof![Just(0.3), Just(0.5), Just(1.)]")]
+        height: f64,
+        #[proptest(strategy = "proptest::option::of(arbitrary_layout_part().prop_map(Box::new))")]
+        layout_config: Option<Box<niri_config::LayoutPart>>,
+    },
 }
 
 impl Op {
     fn apply(self, layout: &mut Layout<TestWindow>) {
+        // nuri(scratchpad): ops that look windows up in the workspace list.
+        if nuri_scratchpad::apply_in_scratchpad(&self, layout) {
+            return;
+        }
         match self {
             Op::AddOutput(id) => {
                 let name = format!("output{id}");
@@ -1588,6 +1611,21 @@ impl Op {
             Op::Refresh { is_active } => {
                 layout.refresh(is_active);
             }
+            // nuri(scratchpad)
+            Op::ToggleScratchpad(name) => layout.toggle_scratchpad(&format!("sp{name}")),
+            Op::MoveWindowToScratchpad {
+                window_id,
+                name,
+                focus,
+            } => {
+                let window_id = window_id.filter(|id| layout.has_window(id));
+                layout.move_window_to_scratchpad(window_id.as_ref(), &format!("sp{name}"), focus);
+            }
+            Op::NuriScratchpadConfig {
+                name,
+                height,
+                layout_config,
+            } => nuri_scratchpad::apply_config(layout, name, height, layout_config),
             Op::AdvanceAnimations { msec_delta } => {
                 let mut now = layout.clock.now_unadjusted();
                 if msec_delta >= 0 {
@@ -2016,6 +2054,18 @@ fn operations_dont_panic() {
         Op::ConsumeOrExpelWindowRight { id: None },
         Op::MoveWorkspaceToOutput(1),
         Op::ToggleColumnTabbedDisplay,
+        // nuri(scratchpad)
+        Op::ToggleScratchpad(1),
+        Op::MoveWindowToScratchpad {
+            window_id: None,
+            name: 1,
+            focus: true,
+        },
+        Op::NuriScratchpadConfig {
+            name: 1,
+            height: 0.5,
+            layout_config: None,
+        },
     ];
 
     for third in &every_op {
@@ -2225,6 +2275,23 @@ fn operations_from_starting_state_dont_panic() {
         Op::ConsumeOrExpelWindowLeft { id: None },
         Op::ConsumeOrExpelWindowRight { id: None },
         Op::ToggleColumnTabbedDisplay,
+        // nuri(scratchpad)
+        Op::ToggleScratchpad(1),
+        Op::MoveWindowToScratchpad {
+            window_id: None,
+            name: 1,
+            focus: true,
+        },
+        Op::MoveWindowToScratchpad {
+            window_id: Some(2),
+            name: 2,
+            focus: false,
+        },
+        Op::NuriScratchpadConfig {
+            name: 1,
+            height: 0.5,
+            layout_config: None,
+        },
     ];
 
     for third in &every_op {

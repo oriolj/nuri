@@ -526,8 +526,12 @@ impl XdgShellHandler for State {
                     let mon = mon.map(|(mon, _)| mon);
 
                     let ws = mon
-                        .map(|mon| mon.active_workspace_ref())
+                        // nuri(scratchpad): a shown scratchpad, where the window will open.
+                        .map(|mon| mon.nuri_active_workspace_ref())
                         .or_else(|| self.niri.layout.active_workspace());
+                    // nuri(scratchpad): where it will open: its parent's, or the rule's scratchpad.
+                    let ws = (self.niri.layout)
+                        .nuri_scratch_configure_ws(toplevel.parent(), output.as_ref(), rules, ws);
 
                     if let Some(ws) = ws {
                         // If the window is pending fullscreen, then this will do nothing. But
@@ -625,9 +629,13 @@ impl XdgShellHandler for State {
                         .as_deref()
                         .and_then(|name| mon.map(|mon| mon.find_named_workspace(name)))
                         .unwrap_or_else(|| {
-                            mon.map(|mon| mon.active_workspace_ref())
+                            // nuri(scratchpad): a shown scratchpad, where the window will open.
+                            mon.map(|mon| mon.nuri_active_workspace_ref())
                                 .or_else(|| self.niri.layout.active_workspace())
                         });
+                    // nuri(scratchpad): where it will open: its parent's, or the rule's scratchpad.
+                    let ws = (self.niri.layout)
+                        .nuri_scratch_configure_ws(toplevel.parent(), output.as_ref(), rules, ws);
 
                     if let Some(ws) = ws {
                         // If the window is pending fullscreen, then this will do nothing since
@@ -742,8 +750,12 @@ impl XdgShellHandler for State {
                     let mon = mon.map(|(mon, _)| mon);
 
                     let ws = mon
-                        .map(|mon| mon.active_workspace_ref())
+                        // nuri(scratchpad): a shown scratchpad, where the window will open.
+                        .map(|mon| mon.nuri_active_workspace_ref())
                         .or_else(|| self.niri.layout.active_workspace());
+                    // nuri(scratchpad): where it will open: its parent's, or the rule's scratchpad.
+                    let ws = (self.niri.layout)
+                        .nuri_scratch_configure_ws(toplevel.parent(), output.as_ref(), rules, ws);
 
                     if let Some(ws) = ws {
                         toplevel.with_pending_state(|state| {
@@ -836,9 +848,13 @@ impl XdgShellHandler for State {
                         .as_deref()
                         .and_then(|name| mon.map(|mon| mon.find_named_workspace(name)))
                         .unwrap_or_else(|| {
-                            mon.map(|mon| mon.active_workspace_ref())
+                            // nuri(scratchpad): a shown scratchpad, where the window will open.
+                            mon.map(|mon| mon.nuri_active_workspace_ref())
                                 .or_else(|| self.niri.layout.active_workspace())
                         });
+                    // nuri(scratchpad): where it will open: its parent's, or the rule's scratchpad.
+                    let ws = (self.niri.layout)
+                        .nuri_scratch_configure_ws(toplevel.parent(), output.as_ref(), rules, ws);
 
                     if let Some(ws) = ws {
                         toplevel.with_pending_state(|state| {
@@ -1181,9 +1197,13 @@ impl State {
             .as_deref()
             .and_then(|name| mon.map(|mon| mon.find_named_workspace(name)))
             .unwrap_or_else(|| {
-                mon.map(|mon| mon.active_workspace_ref())
+                // nuri(scratchpad): a shown scratchpad, where the window will open.
+                mon.map(|mon| mon.nuri_active_workspace_ref())
                     .or_else(|| self.niri.layout.active_workspace())
             });
+        // nuri(scratchpad): where it will open: its parent's, or the rule's scratchpad.
+        let ws = (self.niri.layout)
+            .nuri_scratch_configure_ws(toplevel.parent(), output.as_ref(), &rules, ws);
 
         let mut is_pending_maximized = false;
         if let Some(ws) = ws {

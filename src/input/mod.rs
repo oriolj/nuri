@@ -69,6 +69,8 @@ use crate::window::Mapped;
 pub mod backend_ext;
 pub mod click_grab;
 pub mod move_grab;
+// nuri(scratchpad)
+mod nuri_scratchpad;
 pub mod pick_color_grab;
 pub mod pick_window_grab;
 pub mod resize_grab;
@@ -1296,7 +1298,8 @@ impl State {
                         MruScope::All => true,
                         MruScope::Output => mon.map(|mon| mon.output()) == layout.active_output(),
                         MruScope::Workspace => layout
-                            .active_workspace()
+                            // nuri(scratchpad): a shown scratchpad is the current workspace.
+                            .nuri_active_workspace()
                             .is_some_and(|ws| ws.has_window(&win.window)),
                     })
                     .filter(|(_, win)| {
@@ -1804,6 +1807,10 @@ impl State {
                     }
                 }
             }
+            // nuri(scratchpad)
+            Action::ToggleScratchpad(_)
+            | Action::MoveWindowToScratchpad(..)
+            | Action::MoveWindowToScratchpadById { .. } => self.nuri_scratchpad_action(action),
             Action::MoveWindowToNewWorkspaceBelow(reference, focus) => {
                 self.move_window_to_new_workspace(reference, true, focus);
             }
@@ -2722,7 +2729,8 @@ impl State {
                 let id = self
                     .niri
                     .layout
-                    .active_workspace()
+                    // nuri(scratchpad): the focused window of a shown scratchpad.
+                    .nuri_active_workspace()
                     .and_then(|ws| ws.active_window())
                     .map(|mapped| mapped.id().get());
                 if let Some(id) = id {
@@ -3694,6 +3702,11 @@ impl State {
 
                 // FIXME: granular.
                 self.niri.queue_redraw_all();
+            } else if !pointer.is_grabbed() && self.niri.nuri_scratch_backdrop_click(button) {
+                // nuri(scratchpad): a click on the dim backdrop hides the scratchpad, consumed.
+                self.niri.suppressed_buttons.insert(button_code);
+                self.niri.queue_redraw_all();
+                return;
             } else if let Some((output, ws)) = is_overview_open
                 .then(|| self.niri.workspace_under_cursor(false))
                 .flatten()
@@ -4304,6 +4317,8 @@ impl State {
 
                 if let Some(pos) = self.niri.tablet_cursor_location {
                     let under = self.niri.contents_under(pos);
+                    // nuri(scratchpad): a tap on the dim backdrop hides the scratchpad.
+                    (self.niri).nuri_scratch_backdrop_tap(&under, pos, tool.is_grabbed());
 
                     let mod_key = self.backend.mod_key(&self.niri.config.borrow());
                     let mods = self.niri.seat.get_keyboard().unwrap().modifier_state();
@@ -4955,6 +4970,8 @@ impl State {
         let serial = SERIAL_COUNTER.next_serial();
 
         let under = self.niri.contents_under(pos);
+        // nuri(scratchpad): a tap on the dim backdrop hides the scratchpad and is consumed.
+        (self.niri).nuri_scratch_backdrop_tap(&under, pos, handle.is_grabbed());
 
         let mod_key = self.backend.mod_key(&self.niri.config.borrow());
         let mods = self.niri.seat.get_keyboard().unwrap().modifier_state();

@@ -396,6 +396,20 @@ pub enum Action {
         reference: WorkspaceReference,
         focus: bool,
     },
+    // nuri(scratchpad)
+    ToggleScratchpad(#[knuffel(argument)] String),
+    /// Moves the window into the scratchpad, or back to the workspace below it if it is already
+    /// there (a toggle).
+    MoveWindowToScratchpad(
+        #[knuffel(argument)] String,
+        #[knuffel(property(name = "focus"), default = true)] bool,
+    ),
+    #[knuffel(skip)]
+    MoveWindowToScratchpadById {
+        window_id: u64,
+        name: String,
+        focus: bool,
+    },
     MoveWindowToNewWorkspaceBelow(
         #[knuffel(argument)] Option<WorkspaceReference>,
         #[knuffel(property(name = "focus"), default = true)] bool,
@@ -758,6 +772,22 @@ impl From<niri_ipc::Action> for Action {
             } => Self::MoveWindowToWorkspaceById {
                 window_id,
                 reference: WorkspaceReference::from(reference),
+                focus,
+            },
+            // nuri(scratchpad)
+            niri_ipc::Action::ToggleScratchpad { name } => Self::ToggleScratchpad(name),
+            niri_ipc::Action::MoveWindowToScratchpad {
+                window_id: None,
+                name,
+                focus,
+            } => Self::MoveWindowToScratchpad(name, focus),
+            niri_ipc::Action::MoveWindowToScratchpad {
+                window_id: Some(window_id),
+                name,
+                focus,
+            } => Self::MoveWindowToScratchpadById {
+                window_id,
+                name,
                 focus,
             },
             niri_ipc::Action::MoveWindowToNewWorkspaceBelow { reference, focus } => {

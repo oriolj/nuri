@@ -40,6 +40,8 @@ pub mod layout;
 pub mod misc;
 pub mod output;
 pub mod recent_windows;
+// nuri(scratchpad)
+pub mod scratchpad;
 pub mod utils;
 pub mod window_rule;
 pub mod workspace;
@@ -92,6 +94,8 @@ pub struct Config {
     pub debug: Debug,
     pub workspaces: Vec<Workspace>,
     pub recent_windows: RecentWindows,
+    /// nuri(scratchpad): the `scratchpad "name" { … }` sections.
+    pub nuri_scratchpads: Vec<scratchpad::Scratchpad>,
 }
 
 #[derive(Debug, Clone)]
@@ -170,6 +174,8 @@ where
                     | "layer-rule"
                     | "workspace"
                     | "include"
+                    // nuri(scratchpad)
+                    | "scratchpad"
             ) && !seen.insert(name)
             {
                 ctx.emit_error(DecodeError::unexpected(
@@ -218,6 +224,11 @@ where
                 "window-rule" => m_push!(window_rules),
                 "layer-rule" => m_push!(layer_rules),
                 "workspace" => m_push!(workspaces),
+                // nuri(scratchpad): a later section replaces an earlier one of the same name.
+                "scratchpad" => {
+                    let part = knuffel::Decode::decode_node(node, ctx)?;
+                    scratchpad::push_scratchpad(&mut config.borrow_mut().nuri_scratchpads, part);
+                }
 
                 // Single-part sections.
                 "binds" => {
@@ -2162,6 +2173,18 @@ mod tests {
                         ),
                     },
                 ),
+                scratchpad_open_close: ScratchpadOpenCloseAnim(
+                    Animation {
+                        off: false,
+                        kind: Spring(
+                            SpringParams {
+                                damping_ratio: 1.0,
+                                stiffness: 1000,
+                                epsilon: 0.0001,
+                            },
+                        ),
+                    },
+                ),
             },
             blur: Blur {
                 off: false,
@@ -2304,6 +2327,7 @@ mod tests {
                         "eDP-1",
                     ],
                     open_on_workspace: None,
+                    open_in_scratchpad: None,
                     open_maximized: Some(
                         true,
                     ),
@@ -3017,6 +3041,7 @@ mod tests {
                     },
                 ],
             },
+            nuri_scratchpads: [],
         }
         "#);
     }

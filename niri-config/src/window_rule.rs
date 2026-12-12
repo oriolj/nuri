@@ -25,6 +25,9 @@ pub struct WindowRule {
     pub open_on_output: Vec<String>,
     #[knuffel(child, unwrap(argument))]
     pub open_on_workspace: Option<String>,
+    // nuri(scratchpad): open the window inside this scratchpad, without showing it.
+    #[knuffel(child, unwrap(argument))]
+    pub open_in_scratchpad: Option<String>,
     #[knuffel(child, unwrap(argument))]
     pub open_maximized: Option<bool>,
     #[knuffel(child, unwrap(argument))]
